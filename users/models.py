@@ -7,23 +7,19 @@ from django.utils import timezone
 
 
 # -----------------------------------------------------------
-# ⭐ Custom User Model
+# Custom User Model
 # -----------------------------------------------------------
 
 class User(AbstractUser):
 
-    # -------------------------------------------------------
     # Basic Fields
-    # -------------------------------------------------------
     username = models.CharField(max_length=150, unique=True)
     email = models.EmailField(_('email address'), unique=True)
     phone = models.CharField(max_length=15, unique=True, blank=True, null=True)
 
     notifications_enabled = models.BooleanField(default=True)
 
-    # -------------------------------------------------------
     # Role System
-    # -------------------------------------------------------
     ROLE_CHOICES = (
         ('user', 'User'),
         ('chef', 'Chef'),
@@ -34,12 +30,10 @@ class User(AbstractUser):
         max_length=20,
         choices=ROLE_CHOICES,
         blank=True,
-    null=True
+        null=True
     )
 
-    # -------------------------------------------------------
-    # 🧾 Partner Documents
-    # -------------------------------------------------------
+    # Partner Documents
     aadhaar_number = models.CharField(max_length=20, blank=True, null=True)
     pan_number = models.CharField(max_length=20, blank=True, null=True)
     food_license_number = models.CharField(max_length=50, blank=True, null=True)
@@ -47,14 +41,20 @@ class User(AbstractUser):
     bank_account_number = models.CharField(max_length=30, blank=True, null=True)
     ifsc_code = models.CharField(max_length=20, blank=True, null=True)
 
-    aadhaar_image = models.ImageField(upload_to='documents/aadhaar/', blank=True, null=True)
-    pan_image = models.ImageField(upload_to='documents/pan/', blank=True, null=True)
+    aadhaar_image = models.ImageField(
+        upload_to='documents/aadhaar/',
+        blank=True,
+        null=True
+    )
+    pan_image = models.ImageField(
+        upload_to='documents/pan/',
+        blank=True,
+        null=True
+    )
 
     documents_submitted = models.BooleanField(default=False)
 
-    # -------------------------------------------------------
-    # 💰 Partner Approval & Payment
-    # -------------------------------------------------------
+    # Partner Approval & Payment
     registration_paid = models.BooleanField(default=False)
     is_approved = models.BooleanField(default=False)
 
@@ -64,9 +64,7 @@ class User(AbstractUser):
         null=True
     )
 
-    # -------------------------------------------------------
-    # ⭐ Partner Activity & Earnings
-    # -------------------------------------------------------
+    # Partner Activity & Earnings
     is_online = models.BooleanField(default=False)
 
     total_earnings = models.DecimalField(
@@ -77,31 +75,38 @@ class User(AbstractUser):
 
     rating = models.FloatField(default=0.0)
 
-    # -------------------------------------------------------
     # Captain Specific Fields
-    # -------------------------------------------------------
     captain_id = models.CharField(max_length=20, blank=True, null=True)
     vehicle_number = models.CharField(max_length=20, blank=True, null=True)
     city = models.CharField(max_length=50, blank=True, null=True)
 
-    # -------------------------------------------------------
+    # Chef Kitchen GPS Location
+    # This is the chef's actual pickup location, not the customer's address.
+    chef_latitude = models.DecimalField(
+        max_digits=9,
+        decimal_places=6,
+        null=True,
+        blank=True
+    )
+    chef_longitude = models.DecimalField(
+        max_digits=9,
+        decimal_places=6,
+        null=True,
+        blank=True
+    )
+
     # Reset Password
-    # -------------------------------------------------------
     reset_token = models.CharField(max_length=64, blank=True, null=True)
     reset_token_expiry = models.DateTimeField(blank=True, null=True)
 
-    # -------------------------------------------------------
     # Django Auth Config
-    # -------------------------------------------------------
     USERNAME_FIELD = 'email'
     REQUIRED_FIELDS = ['username', 'phone']
 
     def __str__(self):
         return f"{self.email} ({self.role})"
 
-    # -------------------------------------------------------
     # Password Reset
-    # -------------------------------------------------------
     def set_reset_token(self, token):
         self.reset_token = token
         self.reset_token_expiry = timezone.now() + timedelta(minutes=15)
@@ -112,9 +117,7 @@ class User(AbstractUser):
         self.reset_token_expiry = None
         self.save(update_fields=['reset_token', 'reset_token_expiry'])
 
-    # -------------------------------------------------------
     # Helper Properties
-    # -------------------------------------------------------
     @property
     def is_partner(self):
         return self.role in ['chef', 'captain']
@@ -129,7 +132,7 @@ class User(AbstractUser):
 
 
 # -----------------------------------------------------------
-# ⭐ Delivery Address
+# Delivery Address
 # -----------------------------------------------------------
 
 class DeliveryAddress(models.Model):

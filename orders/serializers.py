@@ -1,17 +1,20 @@
 ﻿import logging
 from decimal import Decimal, InvalidOperation
+
 from django.db import transaction
 from rest_framework import serializers
 
 from .models import DeliveryAddress, Order, OrderItem
 from food.models import FoodItem
 
+
 logger = logging.getLogger(__name__)
 
 
 # ==========================================================
-# 📍 Delivery Address Serializer
+# Delivery Address Serializer
 # ==========================================================
+
 class DeliveryAddressSerializer(serializers.ModelSerializer):
 
     class Meta:
@@ -29,8 +32,9 @@ class DeliveryAddressSerializer(serializers.ModelSerializer):
 
 
 # ==========================================================
-# 🍱 Order Item Serializer
+# Order Item Serializer
 # ==========================================================
+
 class OrderItemSerializer(serializers.ModelSerializer):
 
     food_item_name = serializers.CharField(
@@ -57,8 +61,9 @@ class OrderItemSerializer(serializers.ModelSerializer):
 
 
 # ==========================================================
-# 🛒 Order List Serializer
+# Order List Serializer
 # ==========================================================
+
 class OrderSerializer(serializers.ModelSerializer):
 
     items = OrderItemSerializer(many=True, read_only=True)
@@ -71,6 +76,7 @@ class OrderSerializer(serializers.ModelSerializer):
     driver_location = serializers.SerializerMethodField()
     destination = serializers.SerializerMethodField()
     pickup_location = serializers.SerializerMethodField()
+    pickup_name = serializers.CharField(read_only=True)
 
     class Meta:
         model = Order
@@ -85,66 +91,82 @@ class OrderSerializer(serializers.ModelSerializer):
             'total_amount',
             'driver_location',
             'pickup_location',
+            'pickup_name',
             'destination',
             'items'
         ]
 
     # Driver live location
     def get_driver_location(self, obj):
-        if obj.driver_latitude and obj.driver_longitude:
+
+        if (
+            obj.driver_latitude is not None
+            and obj.driver_longitude is not None
+        ):
             return {
                 "latitude": float(obj.driver_latitude),
                 "longitude": float(obj.driver_longitude)
             }
+
         return None
 
-    # Pickup location (chef / restaurant)
+    # Chef kitchen pickup location
     def get_pickup_location(self, obj):
-        """
-        Returns pickup coordinates if available on the Order model (pickup_latitude/pickup_longitude),
-        or attempts to derive from a related restaurant/chef object if present.
-        """
-        # Prefer explicit order pickup fields
-        lat = getattr(obj, "pickup_latitude", None)
-        lng = getattr(obj, "pickup_longitude", None)
 
-        if lat is not None and lng is not None:
-            try:
-                return {"latitude": float(lat), "longitude": float(lng)}
-            except (TypeError, ValueError):
-                return None
+        lat = obj.pickup_latitude
+        lng = obj.pickup_longitude
 
-        # Fallback: if order has a related restaurant/chef with coordinates
-        # (adjust field names according to your models if different)
-        restaurant = getattr(obj, "restaurant", None) or getattr(obj, "chef", None)
-        if restaurant:
-            rlat = getattr(restaurant, "latitude", None) or getattr(restaurant, "lat", None)
-            rlng = getattr(restaurant, "longitude", None) or getattr(restaurant, "lng", None)
-            if rlat is not None and rlng is not None:
-                try:
-                    return {"latitude": float(rlat), "longitude": float(rlng)}
-                except (TypeError, ValueError):
-                    return None
+        # Fallback to assigned chef's saved kitchen GPS.
+        # Customer delivery address must NEVER be used here.
+        if (
+            (lat is None or lng is None)
+            and obj.assigned_chef_id
+        ):
+            lat = obj.assigned_chef.chef_latitude
+            lng = obj.assigned_chef.chef_longitude
 
-        return None
+        if lat is None or lng is None:
+            return None
 
-    # Destination location
+        return {
+            "latitude": float(lat),
+            "longitude": float(lng),
+            "name": obj.pickup_name or (
+                obj.assigned_chef.username
+                if obj.assigned_chef_id
+                else "Chef pickup"
+            )
+        }
+
+    # Customer delivery destination
     def get_destination(self, obj):
-        if obj.delivery_address and obj.delivery_address.latitude and obj.delivery_address.longitude:
+
+        address = obj.delivery_address
+
+        if (
+            address
+            and address.latitude is not None
+            and address.longitude is not None
+        ):
             return {
-                "latitude": float(obj.delivery_address.latitude),
-                "longitude": float(obj.delivery_address.longitude)
+                "latitude": float(address.latitude),
+                "longitude": float(address.longitude)
             }
+
         return None
 
 
 # ==========================================================
-# 📄 Order Detail Serializer
+# Order Detail Serializer
 # ==========================================================
+
 class OrderDetailSerializer(serializers.ModelSerializer):
 
     items = OrderItemSerializer(many=True, read_only=True)
     delivery_address = DeliveryAddressSerializer(read_only=True)
+
+    pickup_location = serializers.SerializerMethodField()
+    destination = serializers.SerializerMethodField()
 
     user = serializers.StringRelatedField(read_only=True)
     assigned_chef = serializers.StringRelatedField(read_only=True)
@@ -165,13 +187,57 @@ class OrderDetailSerializer(serializers.ModelSerializer):
             'driver_longitude',
             'pickup_latitude',
             'pickup_longitude',
+            'pickup_location',
+            'destination',
             'items'
         ]
 
+    def get_pickup_location(self, obj):
+
+        lat = obj.pickup_latitude
+        lng = obj.pickup_longitude
+
+        if (
+            (lat is None or lng is None)
+            and obj.assigned_chef_id
+        ):
+            lat = obj.assigned_chef.chef_latitude
+            lng = obj.assigned_chef.chef_longitude
+
+        if lat is None or lng is None:
+            return None
+
+        return {
+            "latitude": float(lat),
+            "longitude": float(lng),
+            "name": obj.pickup_name or (
+                obj.assigned_chef.username
+                if obj.assigned_chef_id
+                else "Chef pickup"
+            )
+        }
+
+    def get_destination(self, obj):
+
+        address = obj.delivery_address
+
+        if (
+            not address
+            or address.latitude is None
+            or address.longitude is None
+        ):
+            return None
+
+        return {
+            "latitude": float(address.latitude),
+            "longitude": float(address.longitude)
+        }
+
 
 # ==========================================================
-# 📝 Place Order Item
+# Place Order Item Serializer
 # ==========================================================
+
 class PlaceOrderItemSerializer(serializers.Serializer):
 
     food_item = serializers.PrimaryKeyRelatedField(
@@ -191,8 +257,9 @@ class PlaceOrderItemSerializer(serializers.Serializer):
 
 
 # ==========================================================
-# 🛒 Place Order
+# Place Order Serializer
 # ==========================================================
+
 class PlaceOrderSerializer(serializers.Serializer):
 
     delivery_address_id = serializers.IntegerField()
@@ -203,19 +270,23 @@ class PlaceOrderSerializer(serializers.Serializer):
         request = self.context.get('request')
 
         if not request or not request.user.is_authenticated:
-            raise serializers.ValidationError("Authentication required.")
+            raise serializers.ValidationError(
+                "Authentication required."
+            )
 
         try:
             address = DeliveryAddress.objects.get(
                 id=attrs.get('delivery_address_id'),
                 user=request.user
             )
+
         except DeliveryAddress.DoesNotExist:
             raise serializers.ValidationError(
                 "Invalid delivery address."
             )
 
         attrs['delivery_address'] = address
+
         return attrs
 
     def create(self, validated_data):
@@ -248,7 +319,12 @@ class PlaceOrderSerializer(serializers.Serializer):
 
                 try:
                     price = Decimal(str(food.price))
-                except (InvalidOperation, TypeError, ValueError):
+
+                except (
+                    InvalidOperation,
+                    TypeError,
+                    ValueError
+                ):
 
                     logger.error(
                         f"Invalid price for food item {food.id}"
@@ -268,8 +344,9 @@ class PlaceOrderSerializer(serializers.Serializer):
 
 
 # ==========================================================
-# 👩‍🍳 Chef Status Update
+# Chef Status Update Serializer
 # ==========================================================
+
 class ChefStatusUpdateSerializer(serializers.ModelSerializer):
 
     class Meta:
@@ -293,8 +370,9 @@ class ChefStatusUpdateSerializer(serializers.ModelSerializer):
 
 
 # ==========================================================
-# 🚴 Captain Status Update (with UI label mapping)
+# Captain Status Update Serializer
 # ==========================================================
+
 class CaptainStatusUpdateSerializer(serializers.ModelSerializer):
 
     class Meta:
@@ -302,40 +380,35 @@ class CaptainStatusUpdateSerializer(serializers.ModelSerializer):
         fields = ['status']
 
     def validate_status(self, value):
-        """
-        Accept canonical statuses or common UI labels (case-insensitive).
-        Map UI-friendly labels (including emojis) to canonical backend values.
-        """
 
-        # Mapping of common UI labels -> canonical backend status
         mapping = {
-            # availability / UI labels that might be used in the app
             "online": "assigned",
             "online 🚀": "assigned",
             "available": "assigned",
             "active": "assigned",
 
-            # pickup / delivery lifecycle labels
             "picked up": "picked_up",
             "picked_up": "picked_up",
             "pickedup": "picked_up",
+
             "on the way": "out_for_delivery",
             "on the way 🚚": "out_for_delivery",
             "out_for_delivery": "out_for_delivery",
             "out for delivery": "out_for_delivery",
+
             "delivered": "delivered",
             "delivered ✅": "delivered",
-            "assigned": "assigned",
+
+            "assigned": "assigned"
         }
 
-        # Normalize incoming value to string and lower-case for matching
         if isinstance(value, str):
+
             key = value.strip().lower()
-            # direct mapping match
+
             if key in mapping:
                 return mapping[key]
 
-        # If value already matches allowed canonical statuses, accept it
         allowed = [
             'assigned',
             'picked_up',
@@ -346,15 +419,15 @@ class CaptainStatusUpdateSerializer(serializers.ModelSerializer):
         if value in allowed:
             return value
 
-        # If nothing matched, raise the same validation error as before
         raise serializers.ValidationError(
             "Invalid status for captain."
         )
 
 
 # ==========================================================
-# 📍 Driver Location Update
+# Driver Location Update Serializer
 # ==========================================================
+
 class DriverLocationUpdateSerializer(serializers.ModelSerializer):
 
     class Meta:
