@@ -1,4 +1,5 @@
-﻿from django.contrib.auth.models import AbstractUser
+﻿
+from django.contrib.auth.models import AbstractUser
 from django.db import models
 from django.conf import settings
 from django.utils.translation import gettext_lazy as _
@@ -81,7 +82,6 @@ class User(AbstractUser):
     city = models.CharField(max_length=50, blank=True, null=True)
 
     # Chef Kitchen GPS Location
-    # This is the chef's actual pickup location, not the customer's address.
     chef_latitude = models.DecimalField(
         max_digits=9,
         decimal_places=6,
@@ -161,3 +161,35 @@ class DeliveryAddress(models.Model):
         ordering = ['-created_at']
         verbose_name = "Delivery Address"
         verbose_name_plural = "Delivery Addresses"
+
+
+# -----------------------------------------------------------
+# Firebase Cloud Messaging Device Tokens
+# -----------------------------------------------------------
+
+class FCMDevice(models.Model):
+
+    PLATFORM_CHOICES = (
+        ('android', 'Android'),
+        ('web', 'Web'),
+    )
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='fcm_devices'
+    )
+
+    token = models.TextField(unique=True)
+
+    platform = models.CharField(
+        max_length=20,
+        choices=PLATFORM_CHOICES,
+        default='android'
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"{self.user.email} - {self.platform}"

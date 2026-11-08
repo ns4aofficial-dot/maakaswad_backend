@@ -712,6 +712,7 @@ class CaptainEarningsView(APIView):
         })
 
 
+
 # ==========================================================
 # CAPTAIN DASHBOARD
 # ==========================================================
@@ -727,6 +728,7 @@ class CaptainDashboardView(APIView):
                 status=status.HTTP_403_FORBIDDEN
             )
 
+        # Get all orders assigned to this captain
         orders = (
             Order.objects
             .filter(assigned_captain=request.user)
@@ -739,6 +741,7 @@ class CaptainDashboardView(APIView):
             .prefetch_related('items')
         )
 
+        # Dashboard counts
         new_orders = orders.filter(
             status="assigned"
         ).count()
@@ -751,6 +754,7 @@ class CaptainDashboardView(APIView):
             status="delivered"
         ).count()
 
+        # Today's earnings
         earnings_today = orders.filter(
             status="delivered",
             created_at__date=now().date()
@@ -758,6 +762,7 @@ class CaptainDashboardView(APIView):
             total=Sum("delivery_fee")
         )["total"] or Decimal("0.00")
 
+        # Active deliveries
         active_orders = orders.exclude(
             status__in=["delivered", "cancelled"]
         )
@@ -766,7 +771,11 @@ class CaptainDashboardView(APIView):
             "new_orders": new_orders,
             "in_progress": in_progress,
             "delivered": delivered,
-            "earnings_today": earnings_today,
+            "earnings_today": str(earnings_today),
+
+            # Current captain online/offline status
+            "is_online": request.user.is_online,
+
             "active_orders": OrderSerializer(
                 active_orders,
                 many=True

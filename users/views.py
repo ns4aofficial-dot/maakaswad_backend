@@ -1,4 +1,5 @@
-﻿from django.db.models import Q
+﻿
+from django.db.models import Q
 from django.contrib.auth import get_user_model
 from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
@@ -22,15 +23,19 @@ from .serializers import (
     RegisterSerializer,
     DeliveryAddressSerializer,
     NotificationSettingsSerializer,
-    PartnerDocumentSerializer
+    PartnerDocumentSerializer,
+    FCMDeviceSerializer,
 )
-from .models import DeliveryAddress
+
+from .models import DeliveryAddress, FCMDevice
 
 User = get_user_model()
 
+
 # ==========================================================
-# ✅ JWT GENERATOR
+# JWT GENERATOR
 # ==========================================================
+
 def generate_jwt(user):
     refresh = RefreshToken.for_user(user)
     return {
@@ -41,16 +46,18 @@ def generate_jwt(user):
 
 
 # ==========================================================
-# 🟢 HEALTH CHECK
+# HEALTH CHECK
 # ==========================================================
+
 @csrf_exempt
 def health_check(request):
     return JsonResponse({"status": "ok"})
 
 
 # ==========================================================
-# 🟢 GOOGLE SOCIAL LOGIN
+# GOOGLE SOCIAL LOGIN
 # ==========================================================
+
 class SocialLoginView(APIView):
     permission_classes = [AllowAny]
 
@@ -59,10 +66,16 @@ class SocialLoginView(APIView):
         access_token = request.data.get("access_token")
 
         if provider != "google":
-            return Response({"detail": "Only Google login supported"}, status=400)
+            return Response(
+                {"detail": "Only Google login supported"},
+                status=400
+            )
 
         if not access_token:
-            return Response({"detail": "Missing Google access token"}, status=400)
+            return Response(
+                {"detail": "Missing Google access token"},
+                status=400
+            )
 
         try:
             response = requests.get(
@@ -71,7 +84,10 @@ class SocialLoginView(APIView):
             )
 
             if response.status_code != 200:
-                return Response({"detail": "Invalid Google token"}, status=400)
+                return Response(
+                    {"detail": "Invalid Google token"},
+                    status=400
+                )
 
             data = response.json()
             email = data.get("email")
@@ -88,18 +104,25 @@ class SocialLoginView(APIView):
             )
 
             if user.role != "user":
-                return Response({"detail": "Partner accounts cannot login here"}, status=403)
+                return Response(
+                    {"detail": "Partner accounts cannot login here"},
+                    status=403
+                )
 
             return Response(generate_jwt(user), status=200)
 
         except Exception:
             traceback.print_exc()
-            return Response({"detail": "Google login failed"}, status=500)
+            return Response(
+                {"detail": "Google login failed"},
+                status=500
+            )
 
 
 # ==========================================================
-# 🟢 CUSTOMER REGISTER
+# CUSTOMER REGISTER
 # ==========================================================
+
 class RegisterView(APIView):
     permission_classes = [AllowAny]
 
@@ -112,14 +135,16 @@ class RegisterView(APIView):
             user.is_approved = True
             user.registration_paid = True
             user.save()
+
             return Response(generate_jwt(user), status=201)
 
         return Response(serializer.errors, status=400)
 
 
 # ==========================================================
-# 🔵 PARTNER REGISTER
+# PARTNER REGISTER
 # ==========================================================
+
 class PartnerRegisterView(APIView):
     permission_classes = [AllowAny]
 
@@ -129,9 +154,7 @@ class PartnerRegisterView(APIView):
         if serializer.is_valid():
             user = serializer.save()
 
-            # ⭐ role initially empty so role page open avuthundi
             user.role = None
-
             user.is_approved = False
             user.registration_paid = False
             user.save()
@@ -142,8 +165,9 @@ class PartnerRegisterView(APIView):
 
 
 # ==========================================================
-# 🟢 CUSTOMER LOGIN
+# CUSTOMER LOGIN
 # ==========================================================
+
 class LoginView(APIView):
     permission_classes = [AllowAny]
 
@@ -152,7 +176,10 @@ class LoginView(APIView):
         password = request.data.get("password")
 
         if not identifier or not password:
-            return Response({"detail": "Missing credentials"}, status=400)
+            return Response(
+                {"detail": "Missing credentials"},
+                status=400
+            )
 
         user = User.objects.filter(
             Q(email__iexact=identifier) |
@@ -161,16 +188,22 @@ class LoginView(APIView):
         ).first()
 
         if not user or not user.check_password(password):
-            return Response({"detail": "Invalid credentials"}, status=401)
+            return Response(
+                {"detail": "Invalid credentials"},
+                status=401
+            )
 
         if user.role != "user":
-            return Response({"detail": "Partner accounts not allowed here"}, status=403)
+            return Response(
+                {"detail": "Partner accounts not allowed here"},
+                status=403
+            )
 
         return Response(generate_jwt(user), status=200)
 
 
 # ==========================================================
-# 🔵 PARTNER LOGIN (FIXED)
+# PARTNER LOGIN
 # ==========================================================
 
 class PartnerLoginView(APIView):
@@ -181,7 +214,10 @@ class PartnerLoginView(APIView):
         password = request.data.get("password")
 
         if not identifier or not password:
-            return Response({"detail": "Missing credentials"}, status=400)
+            return Response(
+                {"detail": "Missing credentials"},
+                status=400
+            )
 
         user = User.objects.filter(
             Q(email__iexact=identifier) |
@@ -190,21 +226,24 @@ class PartnerLoginView(APIView):
         ).first()
 
         if not user or not user.check_password(password):
-            return Response({"detail": "Invalid credentials"}, status=401)
+            return Response(
+                {"detail": "Invalid credentials"},
+                status=401
+            )
 
-        # Only partners allowed
         if user.role not in ["chef", "captain", None]:
-            return Response({"detail": "Not a partner account"}, status=403)
-
-        # 🚀 IMPORTANT: Do NOT block login for payment or approval
-        # Flutter will handle flow using role API
+            return Response(
+                {"detail": "Not a partner account"},
+                status=403
+            )
 
         return Response(generate_jwt(user), status=200)
 
 
 # ==========================================================
-# 🔵 UPDATE ROLE
+# UPDATE PARTNER ROLE
 # ==========================================================
+
 class UpdatePartnerRoleView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
@@ -212,7 +251,10 @@ class UpdatePartnerRoleView(APIView):
         role = request.data.get("role")
 
         if role not in ["chef", "captain"]:
-            return Response({"detail": "Invalid role"}, status=400)
+            return Response(
+                {"detail": "Invalid role"},
+                status=400
+            )
 
         user = request.user
         user.role = role
@@ -220,12 +262,15 @@ class UpdatePartnerRoleView(APIView):
         user.registration_paid = False
         user.save()
 
-        return Response({"detail": "Role updated. Submit documents."})
+        return Response({
+            "detail": "Role updated. Submit documents."
+        })
 
 
 # ==========================================================
-# 🔥 PARTNER DOCUMENT SUBMISSION
+# PARTNER DOCUMENT SUBMISSION
 # ==========================================================
+
 class PartnerDocumentsView(APIView):
     permission_classes = [permissions.IsAuthenticated]
     parser_classes = [MultiPartParser, FormParser]
@@ -239,19 +284,24 @@ class PartnerDocumentsView(APIView):
 
         if serializer.is_valid():
             serializer.save()
-            return Response({"detail": "Documents submitted successfully"}, status=200)
+            return Response(
+                {"detail": "Documents submitted successfully"},
+                status=200
+            )
 
         return Response(serializer.errors, status=400)
 
 
 # ==========================================================
-# 🔵 GET ROLE STATUS
+# GET PARTNER ROLE STATUS
 # ==========================================================
+
 class GetPartnerRoleView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request):
         user = request.user
+
         return Response({
             "role": user.role,
             "is_approved": user.is_approved,
@@ -260,8 +310,9 @@ class GetPartnerRoleView(APIView):
 
 
 # ==========================================================
-# 🟢 PROFILE
+# USER PROFILE
 # ==========================================================
+
 class UserProfileView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
@@ -269,16 +320,23 @@ class UserProfileView(APIView):
         return Response(UserSerializer(request.user).data)
 
     def put(self, request):
-        serializer = UserSerializer(request.user, data=request.data, partial=True)
+        serializer = UserSerializer(
+            request.user,
+            data=request.data,
+            partial=True
+        )
+
         if serializer.is_valid():
             serializer.save()
             return Response(serializer.data)
+
         return Response(serializer.errors, status=400)
 
 
 # ==========================================================
-# 🟢 NOTIFICATION SETTINGS  ✅ (FIXED)
+# NOTIFICATION SETTINGS
 # ==========================================================
+
 class NotificationSettingsView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
@@ -288,21 +346,60 @@ class NotificationSettingsView(APIView):
             data=request.data,
             partial=True
         )
+
         if serializer.is_valid():
             serializer.save()
             return Response(serializer.data)
+
         return Response(serializer.errors, status=400)
 
 
 # ==========================================================
-# 🟢 DELIVERY ADDRESS
+# FIREBASE DEVICE TOKEN REGISTRATION
 # ==========================================================
+
+class FCMDeviceRegisterView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request):
+        serializer = FCMDeviceSerializer(data=request.data)
+
+        if not serializer.is_valid():
+            return Response(
+                serializer.errors,
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        token = serializer.validated_data["token"]
+        platform = serializer.validated_data["platform"]
+
+        device, created = FCMDevice.objects.update_or_create(
+            token=token,
+            defaults={
+                "user": request.user,
+                "platform": platform,
+            }
+        )
+
+        return Response({
+            "success": True,
+            "message": "FCM token registered successfully",
+            "platform": device.platform,
+        }, status=status.HTTP_201_CREATED)
+
+
+# ==========================================================
+# DELIVERY ADDRESS
+# ==========================================================
+
 class DeliveryAddressListCreateView(ListCreateAPIView):
     permission_classes = [permissions.IsAuthenticated]
     serializer_class = DeliveryAddressSerializer
 
     def get_queryset(self):
-        return DeliveryAddress.objects.filter(user=self.request.user)
+        return DeliveryAddress.objects.filter(
+            user=self.request.user
+        )
 
     def perform_create(self, serializer):
         serializer.save(user=self.request.user)
@@ -313,23 +410,30 @@ class DeliveryAddressDetailView(RetrieveUpdateDestroyAPIView):
     serializer_class = DeliveryAddressSerializer
 
     def get_queryset(self):
-        return DeliveryAddress.objects.filter(user=self.request.user)
+        return DeliveryAddress.objects.filter(
+            user=self.request.user
+        )
 
 
 # ==========================================================
-# 🟢 DELETE ACCOUNT
+# DELETE ACCOUNT
 # ==========================================================
+
 class DeleteAccountView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request):
         request.user.delete()
-        return Response({"detail": "Account deleted successfully"})
+
+        return Response({
+            "detail": "Account deleted successfully"
+        })
 
 
 # ==========================================================
-# 🟢 FORGOT PASSWORD
+# FORGOT PASSWORD
 # ==========================================================
+
 class ForgotPasswordView(APIView):
     permission_classes = [AllowAny]
 
@@ -337,10 +441,14 @@ class ForgotPasswordView(APIView):
         email = request.data.get("email")
 
         if not email:
-            return Response({"detail": "Email is required"}, status=400)
+            return Response(
+                {"detail": "Email is required"},
+                status=400
+            )
 
         try:
             user = User.objects.get(email=email)
+
             token = get_random_string(32)
             user.set_reset_token(token)
 
@@ -354,12 +462,16 @@ class ForgotPasswordView(APIView):
             return Response({"detail": "Reset token sent"})
 
         except User.DoesNotExist:
-            return Response({"detail": "User not found"}, status=404)
+            return Response(
+                {"detail": "User not found"},
+                status=404
+            )
 
 
 # ==========================================================
-# 🟢 RESET PASSWORD
+# RESET PASSWORD
 # ==========================================================
+
 class ResetPasswordView(APIView):
     permission_classes = [AllowAny]
 
@@ -369,25 +481,40 @@ class ResetPasswordView(APIView):
         new_password = request.data.get("new_password")
 
         if not all([email, token, new_password]):
-            return Response({"detail": "All fields required"}, status=400)
+            return Response(
+                {"detail": "All fields required"},
+                status=400
+            )
 
         try:
             user = User.objects.get(email=email)
 
-            if user.reset_token != token or user.reset_token_expiry < timezone.now():
-                return Response({"detail": "Invalid or expired token"}, status=400)
+            if (
+                user.reset_token != token or
+                not user.reset_token_expiry or
+                user.reset_token_expiry < timezone.now()
+            ):
+                return Response(
+                    {"detail": "Invalid or expired token"},
+                    status=400
+                )
 
             user.set_password(new_password)
             user.clear_reset_token()
-            user.save()
 
-            return Response({"detail": "Password reset successful"})
+            return Response({
+                "detail": "Password reset successful"
+            })
 
         except User.DoesNotExist:
-            return Response({"detail": "User not found"}, status=404)
+            return Response(
+                {"detail": "User not found"},
+                status=404
+            )
 
-        # ==========================================================
-# 🔥 UPDATE ONLINE STATUS (CHEF / CAPTAIN)
+
+# ==========================================================
+# UPDATE ONLINE STATUS (CHEF / CAPTAIN)
 # ==========================================================
 
 class UpdateOnlineStatusView(APIView):
@@ -396,7 +523,6 @@ class UpdateOnlineStatusView(APIView):
     def patch(self, request):
         user = request.user
 
-        # Only chef or captain can change online status
         if user.role not in ["chef", "captain"]:
             return Response(
                 {"detail": "Only partners can update online status"},
@@ -408,6 +534,12 @@ class UpdateOnlineStatusView(APIView):
         if is_online is None:
             return Response(
                 {"detail": "is_online field is required"},
+                status=400
+            )
+
+        if not isinstance(is_online, bool):
+            return Response(
+                {"detail": "is_online must be true or false"},
                 status=400
             )
 

@@ -1,12 +1,13 @@
-﻿from rest_framework import serializers
+﻿
+from rest_framework import serializers
 from django.contrib.auth import get_user_model
-from .models import DeliveryAddress
+from .models import DeliveryAddress, FCMDevice
 
 User = get_user_model()
 
 
 # ===========================================================
-# ✅ USER PROFILE SERIALIZER (Includes KYC + ONLINE STATUS)
+# USER PROFILE SERIALIZER
 # ===========================================================
 
 class UserSerializer(serializers.ModelSerializer):
@@ -22,8 +23,6 @@ class UserSerializer(serializers.ModelSerializer):
             'captain_id',
             'vehicle_number',
             'city',
-
-            # 🔥 KYC Fields
             'aadhaar_number',
             'pan_number',
             'food_license_number',
@@ -31,11 +30,9 @@ class UserSerializer(serializers.ModelSerializer):
             'ifsc_code',
             'aadhaar_image',
             'pan_image',
-
-            # 🔥 Partner Status
             'registration_paid',
             'is_approved',
-            'is_online',   # ✅ ADDED THIS
+            'is_online',
         ]
 
         read_only_fields = [
@@ -49,7 +46,7 @@ class UserSerializer(serializers.ModelSerializer):
 
 
 # ===========================================================
-# ✅ PARTNER DOCUMENT (KYC) SERIALIZER
+# PARTNER DOCUMENT SERIALIZER
 # ===========================================================
 
 class PartnerDocumentSerializer(serializers.ModelSerializer):
@@ -66,19 +63,16 @@ class PartnerDocumentSerializer(serializers.ModelSerializer):
             "pan_image",
         ]
 
-    # 🔐 Aadhaar Validation
     def validate_aadhaar_number(self, value):
         if not value.isdigit() or len(value) != 12:
             raise serializers.ValidationError("Invalid Aadhaar number.")
         return value
 
-    # 🔐 PAN Validation
     def validate_pan_number(self, value):
         if len(value) != 10:
             raise serializers.ValidationError("Invalid PAN number.")
         return value
 
-    # 🔐 IFSC Validation
     def validate_ifsc_code(self, value):
         if len(value) < 8:
             raise serializers.ValidationError("Invalid IFSC code.")
@@ -86,7 +80,7 @@ class PartnerDocumentSerializer(serializers.ModelSerializer):
 
 
 # ===========================================================
-# ✅ REGISTRATION SERIALIZER
+# REGISTRATION SERIALIZER
 # ===========================================================
 
 class RegisterSerializer(serializers.ModelSerializer):
@@ -143,10 +137,8 @@ class RegisterSerializer(serializers.ModelSerializer):
         password = validated_data["password"]
         phone = validated_data.get("phone", "")
 
-        # ✅ Auto generate username from email
         username = email.split("@")[0]
 
-        # Prevent duplicate username crash
         if User.objects.filter(username=username).exists():
             username = f"{username}_{User.objects.count()}"
 
@@ -177,7 +169,7 @@ class RegisterSerializer(serializers.ModelSerializer):
 
 
 # ===========================================================
-# ✅ DELIVERY ADDRESS SERIALIZER
+# DELIVERY ADDRESS SERIALIZER
 # ===========================================================
 
 class DeliveryAddressSerializer(serializers.ModelSerializer):
@@ -209,10 +201,28 @@ class DeliveryAddressSerializer(serializers.ModelSerializer):
 
 
 # ===========================================================
-# ✅ NOTIFICATION SETTINGS SERIALIZER
+# NOTIFICATION SETTINGS SERIALIZER
 # ===========================================================
 
 class NotificationSettingsSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         fields = ['notifications_enabled']
+
+
+# ===========================================================
+# FIREBASE DEVICE TOKEN SERIALIZER
+# ===========================================================
+
+class FCMDeviceSerializer(serializers.ModelSerializer):
+
+    class Meta:
+        model = FCMDevice
+        fields = ['token', 'platform']
+
+    def validate_platform(self, value):
+        if value not in ['android', 'web']:
+            raise serializers.ValidationError(
+                "Platform must be android or web."
+            )
+        return value
