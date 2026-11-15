@@ -13,3 +13,6 @@ staticfiles/
 # Environment
 venv/
 .env
+
+# Firebase private key
+firebase/serviceAccountKey.json

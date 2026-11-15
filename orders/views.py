@@ -13,6 +13,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .models import Order, DeliveryAddress
+from .notification_service import send_order_notification_to_captains
 from .serializers import (
     OrderSerializer,
     OrderDetailSerializer,
@@ -25,12 +26,11 @@ from .serializers import (
 
 from users.models import User
 
-
 logger = logging.getLogger(__name__)
 
 
 # ==========================================================
-# CUSTOMER - Place Order
+# CUSTOMER - PLACE ORDER
 # ==========================================================
 
 class PlaceOrderView(APIView):
@@ -44,7 +44,6 @@ class PlaceOrderView(APIView):
 
         if serializer.is_valid():
             order = serializer.save()
-
             return Response(
                 OrderDetailSerializer(order).data,
                 status=status.HTTP_201_CREATED
@@ -57,7 +56,7 @@ class PlaceOrderView(APIView):
 
 
 # ==========================================================
-# CUSTOMER - My Orders
+# CUSTOMER - MY ORDERS
 # ==========================================================
 
 class UserOrderListView(generics.ListAPIView):
@@ -98,14 +97,13 @@ class UserOrderDetailView(generics.RetrieveAPIView):
 
 
 # ==========================================================
-# CUSTOMER - Cancel Order
+# CUSTOMER - CANCEL ORDER
 # ==========================================================
 
 class CancelOrderView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request, order_id):
-
         order = get_object_or_404(
             Order,
             id=order_id,
@@ -133,7 +131,7 @@ class CancelOrderView(APIView):
 
 
 # ==========================================================
-# CHEF - View Orders
+# CHEF - VIEW ORDERS
 # ==========================================================
 
 class ChefOrderListView(generics.ListAPIView):
@@ -141,7 +139,6 @@ class ChefOrderListView(generics.ListAPIView):
     serializer_class = OrderSerializer
 
     def get_queryset(self):
-
         if self.request.user.role != "chef":
             return Order.objects.none()
 
@@ -164,14 +161,13 @@ class ChefOrderListView(generics.ListAPIView):
 
 
 # ==========================================================
-# CHEF - Accept Order
+# CHEF - ACCEPT ORDER
 # ==========================================================
 
 class ChefAcceptOrderView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request, order_id):
-
         if request.user.role != "chef":
             return Response(
                 {"detail": "Only chef allowed."},
@@ -179,7 +175,6 @@ class ChefAcceptOrderView(APIView):
             )
 
         with transaction.atomic():
-
             order = get_object_or_404(
                 Order.objects.select_for_update(),
                 id=order_id
@@ -193,7 +188,6 @@ class ChefAcceptOrderView(APIView):
 
             order.assigned_chef = request.user
             order.status = "accepted"
-
             order.save(
                 update_fields=["assigned_chef", "status"]
             )
@@ -206,7 +200,7 @@ class ChefAcceptOrderView(APIView):
 
 
 # ==========================================================
-# CHEF - Update Kitchen GPS Location
+# CHEF - UPDATE KITCHEN GPS
 # PATCH /api/orders/chef/location/
 # ==========================================================
 
@@ -214,7 +208,6 @@ class ChefLocationUpdateView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def patch(self, request):
-
         if request.user.role != "chef":
             return Response(
                 {"detail": "Only chef allowed."},
@@ -253,7 +246,6 @@ class ChefLocationUpdateView(APIView):
 
         request.user.chef_latitude = latitude
         request.user.chef_longitude = longitude
-
         request.user.save(
             update_fields=["chef_latitude", "chef_longitude"]
         )
@@ -268,14 +260,13 @@ class ChefLocationUpdateView(APIView):
 
 
 # ==========================================================
-# CHEF - Update Order Status
+# CHEF - UPDATE ORDER STATUS
 # ==========================================================
 
 class ChefUpdateStatusView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def patch(self, request, order_id):
-
         if request.user.role != "chef":
             return Response(
                 {"detail": "Only chef allowed."},
@@ -301,11 +292,9 @@ class ChefUpdateStatusView(APIView):
             )
 
         new_status = serializer.validated_data.get("status")
+        previous_status = order.status
 
-        # Do not mark an order ready unless the chef's real
-        # kitchen pickup coordinates have been saved.
         if new_status == "ready_for_pickup":
-
             latitude = request.user.chef_latitude
             longitude = request.user.chef_longitude
 
@@ -321,16 +310,19 @@ class ChefUpdateStatusView(APIView):
                     status=status.HTTP_400_BAD_REQUEST
                 )
 
-            order.pickup_latitude = latitude
-            order.pickup_longitude = longitude
-            order.pickup_name = request.user.username
-
             serializer.save(
                 pickup_latitude=latitude,
                 pickup_longitude=longitude,
                 pickup_name=request.user.username
             )
 
+            if previous_status != "ready_for_pickup":
+                transaction.on_commit(
+                    lambda order_id=order.id:
+                    send_order_notification_to_captains(
+                        Order.objects.get(id=order_id)
+                    )
+                )
         else:
             serializer.save()
 
@@ -342,7 +334,7 @@ class ChefUpdateStatusView(APIView):
 
 
 # ==========================================================
-# CAPTAIN - View Assigned Orders
+# CAPTAIN - VIEW ASSIGNED ORDERS
 # ==========================================================
 
 class CaptainOrderListView(generics.ListAPIView):
@@ -350,7 +342,6 @@ class CaptainOrderListView(generics.ListAPIView):
     serializer_class = OrderSerializer
 
     def get_queryset(self):
-
         if self.request.user.role != "captain":
             return Order.objects.none()
 
@@ -369,14 +360,204 @@ class CaptainOrderListView(generics.ListAPIView):
 
 
 # ==========================================================
-# CAPTAIN - Update Order Status
+# CAPTAIN - VIEW AVAILABLE ORDERS
+# GET /api/orders/captain/available-orders/
+# ==========================================================
+
+class CaptainAvailableOrdersView(generics.ListAPIView):
+    permission_classes = [permissions.IsAuthenticated]
+    serializer_class = OrderSerializer
+
+    def get_queryset(self):
+        captain = self.request.user
+
+        if (
+            captain.role != "captain"
+            or not captain.is_online
+            or not captain.is_approved
+            or not captain.registration_paid
+        ):
+            return Order.objects.none()
+
+        return (
+            Order.objects
+            .filter(
+                status="ready_for_pickup",
+                assigned_captain__isnull=True
+            )
+            .exclude(rejected_captains=captain)
+            .select_related(
+                "user",
+                "assigned_chef",
+                "assigned_captain",
+                "delivery_address"
+            )
+            .prefetch_related("items")
+            .order_by("-created_at")
+            .distinct()
+        )
+
+
+# ==========================================================
+# CAPTAIN - ACCEPT ORDER
+# FIRST ACCEPT WINS
+# POST /api/orders/captain/accept/<order_id>/
+# ==========================================================
+
+class CaptainAcceptOrderView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, order_id):
+        captain = request.user
+
+        if captain.role != "captain":
+            return Response(
+                {"detail": "Only captains can accept orders."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        if (
+            not captain.is_online
+            or not captain.is_approved
+            or not captain.registration_paid
+        ):
+            return Response(
+                {"detail": "You are not eligible to accept orders."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        with transaction.atomic():
+            try:
+                order = (
+                    Order.objects
+                    .select_for_update()
+                    .get(id=order_id)
+                )
+            except Order.DoesNotExist:
+                return Response(
+                    {"detail": "Order not found."},
+                    status=status.HTTP_404_NOT_FOUND
+                )
+
+            if order.status != "ready_for_pickup":
+                return Response(
+                    {"detail": "This order is no longer available."},
+                    status=status.HTTP_409_CONFLICT
+                )
+
+            if order.assigned_captain_id is not None:
+                return Response(
+                    {
+                        "detail": (
+                            "Another captain has already "
+                            "accepted this order."
+                        )
+                    },
+                    status=status.HTTP_409_CONFLICT
+                )
+
+            if order.rejected_captains.filter(
+                id=captain.id
+            ).exists():
+                return Response(
+                    {"detail": "You have already rejected this order."},
+                    status=status.HTTP_403_FORBIDDEN
+                )
+
+            if (
+                order.pickup_latitude is None
+                or order.pickup_longitude is None
+            ):
+                return Response(
+                    {"detail": "Pickup location is unavailable."},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+            order.assigned_captain = captain
+            order.status = "assigned"
+            order.save(
+                update_fields=["assigned_captain", "status"]
+            )
+
+        return Response(
+            {
+                "detail": "Order accepted successfully.",
+                "order_id": order.id,
+                "status": order.status
+            },
+            status=status.HTTP_200_OK
+        )
+
+
+# ==========================================================
+# CAPTAIN - REJECT ORDER
+# POST /api/orders/captain/reject/<order_id>/
+# ==========================================================
+
+class CaptainRejectOrderView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, order_id):
+        captain = request.user
+
+        if captain.role != "captain":
+            return Response(
+                {"detail": "Only captains can reject orders."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        with transaction.atomic():
+            try:
+                order = (
+                    Order.objects
+                    .select_for_update()
+                    .get(id=order_id)
+                )
+            except Order.DoesNotExist:
+                return Response(
+                    {"detail": "Order not found."},
+                    status=status.HTTP_404_NOT_FOUND
+                )
+
+            if order.status != "ready_for_pickup":
+                return Response(
+                    {"detail": "This order is no longer available."},
+                    status=status.HTTP_409_CONFLICT
+                )
+
+            if order.assigned_captain_id is not None:
+                return Response(
+                    {"detail": "This order has already been accepted."},
+                    status=status.HTTP_409_CONFLICT
+                )
+
+            if order.rejected_captains.filter(
+                id=captain.id
+            ).exists():
+                return Response(
+                    {"detail": "You have already rejected this order."},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+            order.rejected_captains.add(captain)
+
+        return Response(
+            {
+                "detail": "Order rejected successfully.",
+                "order_id": order.id
+            },
+            status=status.HTTP_200_OK
+        )
+
+
+# ==========================================================
+# CAPTAIN - UPDATE ORDER STATUS
 # ==========================================================
 
 class CaptainUpdateStatusView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def patch(self, request, order_id):
-
         if request.user.role != "captain":
             return Response(
                 {"detail": "Only captain allowed."},
@@ -403,7 +584,6 @@ class CaptainUpdateStatusView(APIView):
         }
 
         with transaction.atomic():
-
             order = get_object_or_404(
                 Order.objects.select_for_update(),
                 id=order_id,
@@ -425,7 +605,6 @@ class CaptainUpdateStatusView(APIView):
             order.status = new_status
             order.save(update_fields=["status"])
 
-            # Add captain earnings only once, when delivered.
             if new_status == "delivered":
                 User.objects.filter(
                     id=request.user.id
@@ -441,93 +620,32 @@ class CaptainUpdateStatusView(APIView):
 
 
 # ==========================================================
-# ASSIGN CAPTAIN
+# ASSIGN CAPTAIN - OLD AUTOMATIC ASSIGNMENT DISABLED
 # ==========================================================
 
 class AssignCaptainView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request, order_id):
-
-        if request.user.role != "chef":
-            return Response(
-                {"detail": "Only chef allowed."},
-                status=status.HTTP_403_FORBIDDEN
-            )
-
-        with transaction.atomic():
-
-            order = get_object_or_404(
-                Order.objects.select_for_update(),
-                id=order_id,
-                assigned_chef=request.user
-            )
-
-            if order.status != "ready_for_pickup":
-                return Response(
-                    {
-                        "detail": (
-                            "Order must be ready for pickup "
-                            "before assigning a captain."
-                        )
-                    },
-                    status=status.HTTP_400_BAD_REQUEST
+        return Response(
+            {
+                "detail": (
+                    "Automatic captain assignment is disabled. "
+                    "Captains must accept available orders themselves."
                 )
-
-            if (
-                order.pickup_latitude is None
-                or order.pickup_longitude is None
-            ):
-                return Response(
-                    {
-                        "detail": "Chef pickup location is missing."
-                    },
-                    status=status.HTTP_400_BAD_REQUEST
-                )
-
-            captain = (
-                User.objects
-                .filter(
-                    role="captain",
-                    is_online=True,
-                    is_approved=True,
-                    registration_paid=True
-                )
-                .exclude(id__isnull=True)
-                .order_by("id")
-                .first()
-            )
-
-            if not captain:
-                return Response(
-                    {"detail": "No approved online captain available."},
-                    status=status.HTTP_404_NOT_FOUND
-                )
-
-            order.assigned_captain = captain
-            order.status = "assigned"
-
-            order.save(
-                update_fields=["assigned_captain", "status"]
-            )
-
-        return Response({
-            "detail": "Captain assigned successfully.",
-            "captain": captain.username,
-            "order_id": order.id,
-            "status": order.status
-        })
+            },
+            status=status.HTTP_410_GONE
+        )
 
 
 # ==========================================================
-# CUSTOMER - Track Order
+# CUSTOMER - TRACK ORDER
 # ==========================================================
 
 class TrackOrderView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request, order_id):
-
         order = get_object_or_404(
             Order.objects.select_related(
                 'user',
@@ -543,14 +661,13 @@ class TrackOrderView(APIView):
 
 
 # ==========================================================
-# CAPTAIN - Update Driver Location
+# CAPTAIN - UPDATE DRIVER LOCATION
 # ==========================================================
 
 class UpdateDriverLocationView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def patch(self, request, order_id):
-
         if request.user.role != "captain":
             return Response(
                 {"detail": "Only captain allowed."},
@@ -571,7 +688,6 @@ class UpdateDriverLocationView(APIView):
 
         if serializer.is_valid():
             serializer.save()
-
             return Response({
                 "detail": "Driver location updated."
             })
@@ -583,7 +699,7 @@ class UpdateDriverLocationView(APIView):
 
 
 # ==========================================================
-# DELIVERY ADDRESS - Create
+# DELIVERY ADDRESS - CREATE
 # ==========================================================
 
 class CreateDeliveryAddressView(generics.CreateAPIView):
@@ -595,7 +711,7 @@ class CreateDeliveryAddressView(generics.CreateAPIView):
 
 
 # ==========================================================
-# DELIVERY ADDRESS - List
+# DELIVERY ADDRESS - LIST
 # ==========================================================
 
 class ListDeliveryAddressesView(generics.ListAPIView):
@@ -609,7 +725,7 @@ class ListDeliveryAddressesView(generics.ListAPIView):
 
 
 # ==========================================================
-# DELIVERY ADDRESS - Retrieve / Update / Delete
+# DELIVERY ADDRESS - RETRIEVE / UPDATE / DELETE
 # ==========================================================
 
 class DeliveryAddressDetailView(
@@ -632,7 +748,6 @@ class ChefEarningsView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request):
-
         if request.user.role != "chef":
             return Response(
                 {"detail": "Only chef allowed."},
@@ -676,7 +791,6 @@ class CaptainEarningsView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request):
-
         if request.user.role != "captain":
             return Response(
                 {"detail": "Only captain allowed."},
@@ -712,7 +826,6 @@ class CaptainEarningsView(APIView):
         })
 
 
-
 # ==========================================================
 # CAPTAIN DASHBOARD
 # ==========================================================
@@ -721,14 +834,12 @@ class CaptainDashboardView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request):
-
         if request.user.role != "captain":
             return Response(
                 {"detail": "Only captain allowed."},
                 status=status.HTTP_403_FORBIDDEN
             )
 
-        # Get all orders assigned to this captain
         orders = (
             Order.objects
             .filter(assigned_captain=request.user)
@@ -741,7 +852,6 @@ class CaptainDashboardView(APIView):
             .prefetch_related('items')
         )
 
-        # Dashboard counts
         new_orders = orders.filter(
             status="assigned"
         ).count()
@@ -754,7 +864,6 @@ class CaptainDashboardView(APIView):
             status="delivered"
         ).count()
 
-        # Today's earnings
         earnings_today = orders.filter(
             status="delivered",
             created_at__date=now().date()
@@ -762,7 +871,6 @@ class CaptainDashboardView(APIView):
             total=Sum("delivery_fee")
         )["total"] or Decimal("0.00")
 
-        # Active deliveries
         active_orders = orders.exclude(
             status__in=["delivered", "cancelled"]
         )
@@ -772,10 +880,7 @@ class CaptainDashboardView(APIView):
             "in_progress": in_progress,
             "delivered": delivered,
             "earnings_today": str(earnings_today),
-
-            # Current captain online/offline status
             "is_online": request.user.is_online,
-
             "active_orders": OrderSerializer(
                 active_orders,
                 many=True

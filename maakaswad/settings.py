@@ -1,4 +1,5 @@
-﻿from pathlib import Path
+﻿
+from pathlib import Path
 import os
 import dj_database_url
 from datetime import timedelta
@@ -80,7 +81,7 @@ MIDDLEWARE = [
 # =========================
 # 🌐 CORS Settings
 # =========================
-CORS_ALLOW_ALL_ORIGINS = True  # For mobile app access
+CORS_ALLOW_ALL_ORIGINS = True
 
 # =========================
 # 🔧 Project Settings
@@ -162,7 +163,7 @@ REST_FRAMEWORK = {
     ],
     'DEFAULT_PARSER_CLASSES': [
         'rest_framework.parsers.JSONParser',
-        'rest_framework.parsers.MultiPartParser',  # ⭐ for image upload
+        'rest_framework.parsers.MultiPartParser',
         'rest_framework.parsers.FormParser',
     ],
 }
@@ -196,6 +197,14 @@ else:
     EMAIL_HOST_PASSWORD = os.environ.get("EMAIL_HOST_PASSWORD")
 
 DEFAULT_FROM_EMAIL = "no-reply@maakaswad.com"
+
+# =========================
+# 🔥 Firebase Admin SDK
+# =========================
+FIREBASE_SERVICE_ACCOUNT_PATH = os.environ.get(
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    str(BASE_DIR / "firebase" / "serviceAccountKey.json")
+)
 
 # =========================
 # 🔧 Default Auto Field

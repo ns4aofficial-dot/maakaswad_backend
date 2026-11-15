@@ -1,4 +1,5 @@
-﻿from django.db import models
+﻿
+from django.db import models
 from users.models import User
 from food.models import FoodItem
 
@@ -85,6 +86,14 @@ class Order(models.Model):
         limit_choices_to={'role': 'captain'}
     )
 
+    # Captains who rejected this order
+    rejected_captains = models.ManyToManyField(
+        User,
+        blank=True,
+        related_name="rejected_orders",
+        limit_choices_to={'role': 'captain'}
+    )
+
     delivery_address = models.ForeignKey(
         DeliveryAddress,
         on_delete=models.SET_NULL,
@@ -117,6 +126,7 @@ class Order(models.Model):
         null=True,
         blank=True
     )
+
     driver_longitude = models.DecimalField(
         max_digits=9,
         decimal_places=6,
@@ -129,12 +139,14 @@ class Order(models.Model):
         null=True,
         blank=True
     )
+
     pickup_latitude = models.DecimalField(
         max_digits=9,
         decimal_places=6,
         null=True,
         blank=True
     )
+
     pickup_longitude = models.DecimalField(
         max_digits=9,
         decimal_places=6,
@@ -159,10 +171,12 @@ class OrderItem(models.Model):
         on_delete=models.CASCADE,
         related_name='items'
     )
+
     food_item = models.ForeignKey(
         FoodItem,
         on_delete=models.CASCADE
     )
+
     quantity = models.PositiveIntegerField()
 
     def __str__(self):
