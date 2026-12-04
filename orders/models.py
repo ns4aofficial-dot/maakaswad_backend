@@ -188,3 +188,37 @@ class OrderItem(models.Model):
     class Meta:
         verbose_name = "Order Item"
         verbose_name_plural = "Order Items"
+
+        # ==========================================================
+# CAPTAIN NOTIFICATIONS
+# ==========================================================
+
+class CaptainNotification(models.Model):
+
+    captain = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name="captain_notifications"
+    )
+
+    order = models.ForeignKey(
+        Order,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="captain_notifications"
+    )
+
+    title = models.CharField(max_length=200)
+    message = models.TextField()
+    notification_type = models.CharField(max_length=100)
+
+    is_read = models.BooleanField(default=False)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.title} - {self.captain.username}"
