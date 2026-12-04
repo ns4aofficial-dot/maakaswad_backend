@@ -4,7 +4,7 @@ from decimal import Decimal, InvalidOperation
 from django.db import transaction
 from rest_framework import serializers
 
-from .models import DeliveryAddress, Order, OrderItem
+from .models import DeliveryAddress, Order, OrderItem, CaptainNotification
 from food.models import FoodItem
 
 
@@ -458,3 +458,28 @@ class DriverLocationUpdateSerializer(serializers.ModelSerializer):
             )
 
         return attrs
+
+
+# ==========================================================
+# Captain Notification Serializer
+# ==========================================================
+
+class CaptainNotificationSerializer(serializers.ModelSerializer):
+    order_id = serializers.IntegerField(
+        source="order.id",
+        read_only=True,
+        allow_null=True
+    )
+
+    class Meta:
+        model = CaptainNotification
+        fields = [
+            "id",
+            "order_id",
+            "title",
+            "message",
+            "notification_type",
+            "is_read",
+            "created_at",
+        ]
+        read_only_fields = fields

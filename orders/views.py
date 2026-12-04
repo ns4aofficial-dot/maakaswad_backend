@@ -12,7 +12,7 @@ from rest_framework import generics, permissions, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .models import Order, DeliveryAddress
+from .models import Order, DeliveryAddress, CaptainNotification
 from .notification_service import send_order_notification_to_captains
 from .serializers import (
     OrderSerializer,
@@ -22,6 +22,7 @@ from .serializers import (
     DriverLocationUpdateSerializer,
     ChefStatusUpdateSerializer,
     CaptainStatusUpdateSerializer,
+    CaptainNotificationSerializer,
 )
 
 from users.models import User
@@ -885,4 +886,111 @@ class CaptainDashboardView(APIView):
                 active_orders,
                 many=True
             ).data
+        })
+
+
+
+# ==========================================================
+# CAPTAIN - NOTIFICATIONS
+# ==========================================================
+
+class CaptainNotificationListView(generics.ListAPIView):
+    """List notifications belonging only to the authenticated captain."""
+    permission_classes = [permissions.IsAuthenticated]
+    serializer_class = CaptainNotificationSerializer
+
+    def get_queryset(self):
+        if self.request.user.role != "captain":
+            return CaptainNotification.objects.none()
+
+        return (
+            CaptainNotification.objects
+            .filter(captain=self.request.user)
+            .select_related("order")
+            .order_by("-created_at")
+        )
+
+
+class CaptainNotificationUnreadCountView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        if request.user.role != "captain":
+            return Response(
+                {"detail": "Only captains can view notifications."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        unread_count = CaptainNotification.objects.filter(
+            captain=request.user,
+            is_read=False
+        ).count()
+
+        return Response({"unread_count": unread_count})
+
+
+class CaptainNotificationMarkReadView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def patch(self, request, notification_id):
+        if request.user.role != "captain":
+            return Response(
+                {"detail": "Only captains can update notifications."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        notification = get_object_or_404(
+            CaptainNotification,
+            id=notification_id,
+            captain=request.user
+        )
+
+        if not notification.is_read:
+            notification.is_read = True
+            notification.save(update_fields=["is_read"])
+
+        return Response({
+            "detail": "Notification marked as read.",
+            "notification": CaptainNotificationSerializer(notification).data
+        })
+
+
+class CaptainNotificationReadAllView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request):
+        if request.user.role != "captain":
+            return Response(
+                {"detail": "Only captains can update notifications."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        updated_count = CaptainNotification.objects.filter(
+            captain=request.user,
+            is_read=False
+        ).update(is_read=True)
+
+        return Response({
+            "detail": "All notifications marked as read.",
+            "updated_count": updated_count
+        })
+
+
+class CaptainNotificationClearView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def delete(self, request):
+        if request.user.role != "captain":
+            return Response(
+                {"detail": "Only captains can clear notifications."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        deleted_count, _ = CaptainNotification.objects.filter(
+            captain=request.user
+        ).delete()
+
+        return Response({
+            "detail": "Notifications cleared successfully.",
+            "deleted_count": deleted_count
         })
