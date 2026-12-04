@@ -42,6 +42,105 @@ def create_captain_notification(
 
 
 # ==========================================================
+# SEND NOTIFICATION TO ONE CAPTAIN
+# ==========================================================
+
+def send_captain_notification(
+    captain,
+    title,
+    body,
+    notification_type,
+    order=None,
+    extra_data=None,
+):
+    """
+    Saves notification in database and sends FCM
+    notification to the captain's registered devices.
+    """
+
+    notification = create_captain_notification(
+        captain=captain,
+        title=title,
+        message=body,
+        notification_type=notification_type,
+        order=order,
+    )
+
+    if notification is None:
+        return 0
+
+    try:
+        tokens = list(
+            FCMDevice.objects.filter(
+                user=captain
+            ).values_list(
+                "token",
+                flat=True,
+            ).distinct()
+        )
+
+        if not tokens:
+            logger.info(
+                "No FCM devices found for captain %s",
+                captain.id,
+            )
+            return 0
+
+        initialize_firebase()
+
+        data = {
+            "type": str(notification_type),
+        }
+
+        if order:
+            data["order_id"] = str(order.id)
+            data["status"] = str(order.status)
+
+        if extra_data:
+            for key, value in extra_data.items():
+                if value is not None:
+                    data[str(key)] = str(value)
+
+        total_sent = 0
+
+        for start in range(0, len(tokens), 500):
+            batch = tokens[start:start + 500]
+
+            fcm_message = messaging.MulticastMessage(
+                notification=messaging.Notification(
+                    title=title,
+                    body=body,
+                ),
+                data=data,
+                tokens=batch,
+            )
+
+            response = messaging.send_each_for_multicast(
+                fcm_message
+            )
+
+            total_sent += response.success_count
+
+            logger.info(
+                "Captain %s notification %s: sent=%s failed=%s",
+                captain.id,
+                notification_type,
+                response.success_count,
+                response.failure_count,
+            )
+
+        return total_sent
+
+    except Exception:
+        logger.exception(
+            "Failed to send %s notification to captain %s",
+            notification_type,
+            captain.id,
+        )
+        return 0
+
+
+# ==========================================================
 # SEND NEW ORDER NOTIFICATION TO CAPTAINS
 # ==========================================================
 
@@ -51,7 +150,6 @@ def send_order_notification_to_captains(order):
     body = f"Order #{order.id} is ready for pickup."
 
     try:
-        # Find all eligible captains
         captains = User.objects.filter(
             role="captain",
             is_online=True,
@@ -65,75 +163,24 @@ def send_order_notification_to_captains(order):
             )
         )
 
-        # Save notification separately for each captain
+        total_sent = 0
+
         for captain in captains:
-            create_captain_notification(
+            sent = send_captain_notification(
                 captain=captain,
                 order=order,
                 title=title,
-                message=body,
+                body=body,
                 notification_type="new_order",
             )
 
-        # Find Firebase devices of eligible captains
-        devices = (
-            FCMDevice.objects.filter(
-                user__in=captains,
-            )
-            .values_list("token", flat=True)
-            .distinct()
-        )
-
-        tokens = list(devices)
-
-        if not tokens:
-            logger.info(
-                "No eligible captain devices for order %s",
-                order.id,
-            )
-            return 0
-
-        # Initialize Firebase
-        initialize_firebase()
-
-        # Firebase supports up to 500 tokens per multicast message
-        total_sent = 0
-
-        for start in range(0, len(tokens), 500):
-
-            batch = tokens[start:start + 500]
-
-            message = messaging.MulticastMessage(
-                notification=messaging.Notification(
-                    title=title,
-                    body=body,
-                ),
-                data={
-                    "type": "new_order",
-                    "order_id": str(order.id),
-                    "status": order.status,
-                },
-                tokens=batch,
-            )
-
-            response = messaging.send_each_for_multicast(
-                message
-            )
-
-            total_sent += response.success_count
-
-            logger.info(
-                "Order %s: sent=%s failed=%s",
-                order.id,
-                response.success_count,
-                response.failure_count,
-            )
+            total_sent += sent
 
         return total_sent
 
     except Exception:
         logger.exception(
-            "FCM notification failed for order %s",
+            "Order notification failed for order %s",
             order.id,
         )
         return 0

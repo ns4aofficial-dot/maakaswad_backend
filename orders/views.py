@@ -13,7 +13,10 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .models import Order, DeliveryAddress, CaptainNotification
-from .notification_service import send_order_notification_to_captains
+from .notification_service import (
+    send_order_notification_to_captains,
+    send_captain_notification,
+)
 from .serializers import (
     OrderSerializer,
     OrderDetailSerializer,
@@ -480,6 +483,19 @@ class CaptainAcceptOrderView(APIView):
                 update_fields=["assigned_captain", "status"]
             )
 
+            captain_id = captain.id
+            accepted_order_id = order.id
+            transaction.on_commit(
+                lambda cid=captain_id, oid=accepted_order_id:
+                send_captain_notification(
+                    captain=User.objects.get(id=cid),
+                    order=Order.objects.get(id=oid),
+                    title="Order Accepted",
+                    body=f"You accepted Order #{oid}.",
+                    notification_type="order_accepted",
+                )
+            )
+
         return Response(
             {
                 "detail": "Order accepted successfully.",
@@ -606,11 +622,63 @@ class CaptainUpdateStatusView(APIView):
             order.status = new_status
             order.save(update_fields=["status"])
 
-            if new_status == "delivered":
+            captain_id = request.user.id
+            updated_order_id = order.id
+
+            if new_status == "picked_up":
+                transaction.on_commit(
+                    lambda cid=captain_id, oid=updated_order_id:
+                    send_captain_notification(
+                        captain=User.objects.get(id=cid),
+                        order=Order.objects.get(id=oid),
+                        title="Order Picked Up",
+                        body=f"You picked up Order #{oid}.",
+                        notification_type="order_picked_up",
+                    )
+                )
+
+            elif new_status == "out_for_delivery":
+                transaction.on_commit(
+                    lambda cid=captain_id, oid=updated_order_id:
+                    send_captain_notification(
+                        captain=User.objects.get(id=cid),
+                        order=Order.objects.get(id=oid),
+                        title="Out for Delivery",
+                        body=f"Order #{oid} is now out for delivery.",
+                        notification_type="out_for_delivery",
+                    )
+                )
+
+            elif new_status == "delivered":
                 User.objects.filter(
-                    id=request.user.id
+                    id=captain_id
                 ).update(
                     total_earnings=F("total_earnings") + order.delivery_fee
+                )
+
+                delivery_amount = str(order.delivery_fee)
+
+                transaction.on_commit(
+                    lambda cid=captain_id, oid=updated_order_id:
+                    send_captain_notification(
+                        captain=User.objects.get(id=cid),
+                        order=Order.objects.get(id=oid),
+                        title="Order Delivered",
+                        body=f"Order #{oid} delivered successfully.",
+                        notification_type="order_delivered",
+                    )
+                )
+
+                transaction.on_commit(
+                    lambda cid=captain_id, oid=updated_order_id, amount=delivery_amount:
+                    send_captain_notification(
+                        captain=User.objects.get(id=cid),
+                        order=Order.objects.get(id=oid),
+                        title="Earnings Credited",
+                        body=f"₹{amount} added to your delivery earnings.",
+                        notification_type="earnings_credited",
+                        extra_data={"amount": amount},
+                    )
                 )
 
         return Response({
