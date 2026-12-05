@@ -625,6 +625,7 @@ class CaptainUpdateStatusView(APIView):
             captain_id = request.user.id
             updated_order_id = order.id
 
+            # ORDER PICKED UP
             if new_status == "picked_up":
                 transaction.on_commit(
                     lambda cid=captain_id, oid=updated_order_id:
@@ -637,6 +638,7 @@ class CaptainUpdateStatusView(APIView):
                     )
                 )
 
+            # OUT FOR DELIVERY
             elif new_status == "out_for_delivery":
                 transaction.on_commit(
                     lambda cid=captain_id, oid=updated_order_id:
@@ -649,15 +651,25 @@ class CaptainUpdateStatusView(APIView):
                     )
                 )
 
+            # ORDER DELIVERED + WALLET CREDIT
             elif new_status == "delivered":
+
+                # Existing total earnings update
                 User.objects.filter(
                     id=captain_id
                 ).update(
                     total_earnings=F("total_earnings") + order.delivery_fee
                 )
 
+                # Credit captain wallet.
+                # Wallet service prevents duplicate order credits.
+                from .wallet_services import credit_delivery_earning
+
+                credit_delivery_earning(order.id)
+
                 delivery_amount = str(order.delivery_fee)
 
+                # Order delivered notification
                 transaction.on_commit(
                     lambda cid=captain_id, oid=updated_order_id:
                     send_captain_notification(
@@ -669,6 +681,7 @@ class CaptainUpdateStatusView(APIView):
                     )
                 )
 
+                # Earnings credited notification
                 transaction.on_commit(
                     lambda cid=captain_id, oid=updated_order_id, amount=delivery_amount:
                     send_captain_notification(
