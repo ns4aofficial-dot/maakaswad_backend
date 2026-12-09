@@ -5,32 +5,34 @@ import dj_database_url
 from datetime import timedelta
 
 # =========================
-# 📁 Project Base Directory
+# Project Base Directory
 # =========================
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 # =========================
-# 🔐 Security
+# Security
 # =========================
 SECRET_KEY = os.environ.get('DJANGO_SECRET_KEY', 'your-secret-key')
 
 DEBUG = os.environ.get('DJANGO_DEBUG', 'False') == 'True'
 
 ALLOWED_HOSTS = [
-    "maakaswad.onrender.com",
+    "maakaswaad.onrender.com",
     "localhost",
     "127.0.0.1",
 ]
 
 # =========================
-# 🌐 CSRF Trusted Origins
+# CSRF Trusted Origins
 # =========================
 CSRF_TRUSTED_ORIGINS = [
-    "https://maakaswad.onrender.com",
+    "https://maakaswaad.onrender.com",
+    "http://localhost:60933",
+    "http://127.0.0.1:60933",
 ]
 
 # =========================
-# 📦 Installed Applications
+# Installed Applications
 # =========================
 INSTALLED_APPS = [
     'corsheaders',
@@ -60,7 +62,7 @@ AUTHENTICATION_BACKENDS = [
 ]
 
 # =========================
-# 🔐 Middleware
+# Middleware
 # =========================
 MIDDLEWARE = [
     'corsheaders.middleware.CorsMiddleware',
@@ -79,12 +81,23 @@ MIDDLEWARE = [
 ]
 
 # =========================
-# 🌐 CORS Settings
+# CORS Settings
 # =========================
+
+# Allow Flutter Web local development and other API clients
 CORS_ALLOW_ALL_ORIGINS = True
 
+# Do not use browser cookies for these API requests
+CORS_ALLOW_CREDENTIALS = False
+
+# Apply CORS to API endpoints
+CORS_URLS_REGEX = r'^/api/.*$'
+
+# Cache successful preflight responses
+CORS_PREFLIGHT_MAX_AGE = 86400
+
 # =========================
-# 🔧 Project Settings
+# Project Settings
 # =========================
 ROOT_URLCONF = 'maakaswad.urls'
 
@@ -107,7 +120,7 @@ TEMPLATES = [
 WSGI_APPLICATION = 'maakaswad.wsgi.application'
 
 # =========================
-# 🛢️ Database
+# Database
 # =========================
 DATABASES = {
     'default': dj_database_url.config(
@@ -120,7 +133,7 @@ DATABASES = {
 }
 
 # =========================
-# 🔐 Password Validators
+# Password Validators
 # =========================
 AUTH_PASSWORD_VALIDATORS = [
     {'NAME': 'django.contrib.auth.password_validation.UserAttributeSimilarityValidator'},
@@ -130,7 +143,7 @@ AUTH_PASSWORD_VALIDATORS = [
 ]
 
 # =========================
-# 🌐 Internationalization
+# Internationalization
 # =========================
 LANGUAGE_CODE = 'en-us'
 TIME_ZONE = 'Asia/Kolkata'
@@ -138,7 +151,7 @@ USE_I18N = True
 USE_TZ = True
 
 # =========================
-# 📁 Static & Media Files
+# Static & Media Files
 # =========================
 STATIC_URL = '/static/'
 STATIC_ROOT = BASE_DIR / "staticfiles"
@@ -149,7 +162,7 @@ MEDIA_URL = '/media/'
 MEDIA_ROOT = BASE_DIR / "media"
 
 # =========================
-# ⭐ REST Framework (JWT)
+# REST Framework
 # =========================
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': [
@@ -169,7 +182,7 @@ REST_FRAMEWORK = {
 }
 
 # =========================
-# ⭐ JWT Settings
+# JWT Settings
 # =========================
 SIMPLE_JWT = {
     "ACCESS_TOKEN_LIFETIME": timedelta(days=7),
@@ -178,13 +191,13 @@ SIMPLE_JWT = {
 }
 
 # =========================
-# 💳 Razorpay
+# Razorpay
 # =========================
 RAZORPAY_KEY_ID = os.environ.get('RAZORPAY_KEY_ID', '')
 RAZORPAY_KEY_SECRET = os.environ.get('RAZORPAY_KEY_SECRET', '')
 
 # =========================
-# 📬 Email Setup
+# Email Setup
 # =========================
 if DEBUG:
     EMAIL_BACKEND = "django.core.mail.backends.console.EmailBackend"
@@ -199,7 +212,7 @@ else:
 DEFAULT_FROM_EMAIL = "no-reply@maakaswad.com"
 
 # =========================
-# 🔥 Firebase Admin SDK
+# Firebase Admin SDK
 # =========================
 FIREBASE_SERVICE_ACCOUNT_PATH = os.environ.get(
     "GOOGLE_APPLICATION_CREDENTIALS",
@@ -207,6 +220,6 @@ FIREBASE_SERVICE_ACCOUNT_PATH = os.environ.get(
 )
 
 # =========================
-# 🔧 Default Auto Field
+# Default Auto Field
 # =========================
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
