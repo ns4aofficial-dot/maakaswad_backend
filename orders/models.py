@@ -1,6 +1,8 @@
 ﻿
 from django.db import models
 from django.db.models import Q
+from django.utils import timezone
+
 from users.models import User
 from food.models import FoodItem
 
@@ -376,6 +378,8 @@ class CaptainWalletTransaction(models.Model):
         ("withdrawal", "Withdrawal"),
         ("refund", "Withdrawal Refund"),
         ("adjustment", "Admin Adjustment"),
+        ("bonus", "Incentive Bonus"),
+        ("deduction", "Earnings Deduction"),
     ]
 
     captain = models.ForeignKey(
@@ -425,4 +429,298 @@ class CaptainWalletTransaction(models.Model):
         return (
             f"{self.captain.username} - "
             f"{self.transaction_type} - ₹{self.amount}"
+        )
+
+
+# ==========================================================
+# CAPTAIN INCENTIVE CAMPAIGN
+# Admin creates daily / weekly incentive campaigns
+# ==========================================================
+
+class CaptainIncentiveCampaign(models.Model):
+
+    PERIOD_CHOICES = [
+        ("daily", "Daily"),
+        ("weekly", "Weekly"),
+        ("custom", "Custom"),
+    ]
+
+    title = models.CharField(max_length=200)
+    description = models.TextField(blank=True)
+
+    period_type = models.CharField(
+        max_length=20,
+        choices=PERIOD_CHOICES,
+        default="daily"
+    )
+
+    target_orders = models.PositiveIntegerField(default=1)
+
+    bonus_amount = models.DecimalField(
+        max_digits=10,
+        decimal_places=2
+    )
+
+    start_at = models.DateTimeField()
+    end_at = models.DateTimeField()
+
+    is_active = models.BooleanField(default=True)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(bonus_amount__gt=0),
+                name="captain_campaign_bonus_positive"
+            ),
+            models.CheckConstraint(
+                condition=Q(target_orders__gt=0),
+                name="captain_campaign_target_positive"
+            ),
+        ]
+
+    def __str__(self):
+        return self.title
+
+    @property
+    def is_current(self):
+        current = timezone.now()
+        return (
+            self.is_active
+            and self.start_at <= current <= self.end_at
+        )
+
+
+# ==========================================================
+# CAPTAIN INCENTIVE REWARD
+# One reward per captain per campaign
+# ==========================================================
+
+class CaptainIncentiveReward(models.Model):
+
+    STATUS_CHOICES = [
+        ("qualified", "Qualified"),
+        ("credited", "Credited"),
+    ]
+
+    captain = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name="captain_incentive_rewards",
+        limit_choices_to={"role": "captain"}
+    )
+
+    campaign = models.ForeignKey(
+        CaptainIncentiveCampaign,
+        on_delete=models.PROTECT,
+        related_name="rewards"
+    )
+
+    completed_orders = models.PositiveIntegerField(default=0)
+
+    bonus_amount = models.DecimalField(
+        max_digits=10,
+        decimal_places=2
+    )
+
+    status = models.CharField(
+        max_length=20,
+        choices=STATUS_CHOICES,
+        default="qualified"
+    )
+
+    wallet_transaction = models.OneToOneField(
+        CaptainWalletTransaction,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="incentive_reward"
+    )
+
+    qualified_at = models.DateTimeField(
+        null=True,
+        blank=True
+    )
+
+    credited_at = models.DateTimeField(
+        null=True,
+        blank=True
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["captain", "campaign"],
+                name="unique_captain_campaign_reward"
+            )
+        ]
+
+    def __str__(self):
+        return (
+            f"{self.captain.username} - "
+            f"{self.campaign.title} - ₹{self.bonus_amount}"
+        )
+
+
+# ==========================================================
+# CAPTAIN EARNINGS ADJUSTMENT
+# Admin-reviewed bonus / deduction / correction
+# ==========================================================
+
+class CaptainEarningsAdjustment(models.Model):
+
+    ADJUSTMENT_TYPES = [
+        ("bonus", "Bonus"),
+        ("deduction", "Deduction"),
+        ("correction", "Correction"),
+    ]
+
+    STATUS_CHOICES = [
+        ("pending", "Pending Review"),
+        ("approved", "Approved"),
+        ("rejected", "Rejected"),
+    ]
+
+    captain = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name="captain_earnings_adjustments",
+        limit_choices_to={"role": "captain"}
+    )
+
+    adjustment_type = models.CharField(
+        max_length=20,
+        choices=ADJUSTMENT_TYPES
+    )
+
+    # Positive amount is credited; negative amount is deducted.
+    amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2
+    )
+
+    reason = models.TextField()
+
+    status = models.CharField(
+        max_length=20,
+        choices=STATUS_CHOICES,
+        default="pending"
+    )
+
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_captain_adjustments"
+    )
+
+    reviewed_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="reviewed_captain_adjustments"
+    )
+
+    wallet_transaction = models.OneToOneField(
+        CaptainWalletTransaction,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="earnings_adjustment"
+    )
+
+    admin_note = models.TextField(blank=True)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        constraints = [
+            models.CheckConstraint(
+                condition=~Q(amount=0),
+                name="captain_adjustment_amount_nonzero"
+            )
+        ]
+
+    def __str__(self):
+        return (
+            f"{self.captain.username} - "
+            f"{self.adjustment_type} - ₹{self.amount}"
+        )
+
+
+# ==========================================================
+# CAPTAIN PAYMENT DISPUTE / SUPPORT REQUEST
+# ==========================================================
+
+class CaptainPaymentDispute(models.Model):
+
+    STATUS_CHOICES = [
+        ("open", "Open"),
+        ("in_review", "In Review"),
+        ("resolved", "Resolved"),
+        ("rejected", "Rejected"),
+    ]
+
+    captain = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name="captain_payment_disputes",
+        limit_choices_to={"role": "captain"}
+    )
+
+    withdrawal = models.ForeignKey(
+        CaptainWithdrawal,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="payment_disputes"
+    )
+
+    wallet_transaction = models.ForeignKey(
+        CaptainWalletTransaction,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="payment_disputes"
+    )
+
+    subject = models.CharField(max_length=200)
+    description = models.TextField()
+
+    status = models.CharField(
+        max_length=20,
+        choices=STATUS_CHOICES,
+        default="open"
+    )
+
+    admin_response = models.TextField(blank=True)
+
+    reviewed_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="reviewed_captain_disputes"
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    resolved_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return (
+            f"Dispute #{self.id} - "
+            f"{self.captain.username} - {self.status}"
         )

@@ -1,4 +1,5 @@
-﻿from django.urls import path
+﻿
+from django.urls import path
 
 from .views import (
     # Customer
@@ -50,6 +51,13 @@ from .views import (
     CaptainWalletTransactionHistoryView,
 )
 
+from .captain_earnings_views import (
+    CaptainIncentivesView,
+    CaptainAdjustmentHistoryView,
+    CaptainPaymentDisputeView,
+    CaptainMonthlyEarningsStatementView,
+)
+
 
 urlpatterns = [
     # CUSTOMER ORDER APIs
@@ -99,4 +107,16 @@ urlpatterns = [
     path('captain/withdraw/', CaptainWithdrawalRequestView.as_view(), name='captain-withdraw'),
     path('captain/withdrawals/', CaptainWithdrawalHistoryView.as_view(), name='captain-withdrawal-history'),
     path('captain/transactions/', CaptainWalletTransactionHistoryView.as_view(), name='captain-wallet-transactions'),
+
+    # CAPTAIN INCENTIVES & REWARDS
+    path('captain/incentives/', CaptainIncentivesView.as_view(), name='captain-incentives'),
+
+    # CAPTAIN DEDUCTIONS & ADJUSTMENTS
+    path('captain/adjustments/', CaptainAdjustmentHistoryView.as_view(), name='captain-adjustment-history'),
+
+    # CAPTAIN PAYMENT SUPPORT / DISPUTES
+    path('captain/disputes/', CaptainPaymentDisputeView.as_view(), name='captain-payment-disputes'),
+
+    # CAPTAIN MONTHLY PDF STATEMENT
+    path('captain/earnings-statement/', CaptainMonthlyEarningsStatementView.as_view(), name='captain-earnings-statement'),
 ]

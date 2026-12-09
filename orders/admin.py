@@ -1,5 +1,6 @@
 ﻿
-from django.contrib import admin
+from django.contrib import admin, messages
+
 from .models import (
     Order,
     OrderItem,
@@ -9,6 +10,15 @@ from .models import (
     CaptainBankAccount,
     CaptainWithdrawal,
     CaptainWalletTransaction,
+    CaptainIncentiveCampaign,
+    CaptainIncentiveReward,
+    CaptainEarningsAdjustment,
+    CaptainPaymentDispute,
+)
+
+from .earnings_services import (
+    approve_earnings_adjustment,
+    reject_earnings_adjustment,
 )
 
 
@@ -179,6 +189,9 @@ class CaptainWalletAdmin(admin.ModelAdmin):
         "updated_at",
     )
 
+    def get_queryset(self, request):
+        return super().get_queryset(request).select_related("captain")
+
 
 # ==========================================================
 # CAPTAIN BANK ACCOUNT ADMIN
@@ -230,7 +243,6 @@ class CaptainBankAccountAdmin(admin.ModelAdmin):
         "updated_at",
     )
 
-    # Never display full bank account numbers in the list.
     def get_queryset(self, request):
         return super().get_queryset(request).select_related("captain")
 
@@ -276,8 +288,6 @@ class CaptainWithdrawalAdmin(admin.ModelAdmin):
         "paid_at",
     )
 
-    # Withdrawal status will be controlled through
-    # the safe approval and payout workflow added next.
     def has_add_permission(self, request):
         return False
 
@@ -329,3 +339,372 @@ class CaptainWalletTransactionAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         return False
+
+
+# ==========================================================
+# CAPTAIN INCENTIVE CAMPAIGN ADMIN
+# ==========================================================
+
+@admin.register(CaptainIncentiveCampaign)
+class CaptainIncentiveCampaignAdmin(admin.ModelAdmin):
+
+    list_display = (
+        "id",
+        "title",
+        "period_type",
+        "target_orders",
+        "bonus_amount",
+        "start_at",
+        "end_at",
+        "is_active",
+    )
+
+    list_filter = (
+        "period_type",
+        "is_active",
+        "start_at",
+        "end_at",
+    )
+
+    search_fields = (
+        "title",
+        "description",
+    )
+
+    ordering = ("-created_at",)
+
+    readonly_fields = (
+        "created_at",
+    )
+
+    fieldsets = (
+        ("Campaign Details", {
+            "fields": (
+                "title",
+                "description",
+                "period_type",
+            )
+        }),
+        ("Target & Reward", {
+            "fields": (
+                "target_orders",
+                "bonus_amount",
+            )
+        }),
+        ("Campaign Duration", {
+            "fields": (
+                "start_at",
+                "end_at",
+                "is_active",
+            )
+        }),
+        ("System Information", {
+            "fields": ("created_at",)
+        }),
+    )
+
+
+# ==========================================================
+# CAPTAIN INCENTIVE REWARD ADMIN
+# ==========================================================
+
+@admin.register(CaptainIncentiveReward)
+class CaptainIncentiveRewardAdmin(admin.ModelAdmin):
+
+    list_display = (
+        "id",
+        "captain",
+        "campaign",
+        "completed_orders",
+        "bonus_amount",
+        "status",
+        "qualified_at",
+        "credited_at",
+    )
+
+    list_filter = (
+        "status",
+        "campaign",
+        "created_at",
+    )
+
+    search_fields = (
+        "captain__username",
+        "campaign__title",
+    )
+
+    ordering = ("-created_at",)
+
+    readonly_fields = (
+        "captain",
+        "campaign",
+        "completed_orders",
+        "bonus_amount",
+        "status",
+        "wallet_transaction",
+        "qualified_at",
+        "credited_at",
+        "created_at",
+    )
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+# ==========================================================
+# CAPTAIN EARNINGS ADJUSTMENT ADMIN ACTIONS
+# ==========================================================
+
+@admin.action(description="Approve Selected Earnings Adjustments")
+def approve_earnings_adjustments(modeladmin, request, queryset):
+
+    approved_count = 0
+    failed_count = 0
+
+    for adjustment in queryset:
+        try:
+            approve_earnings_adjustment(
+                adjustment.id,
+                request.user,
+            )
+
+            approved_count += 1
+
+        except ValueError as error:
+            failed_count += 1
+
+            modeladmin.message_user(
+                request,
+                f"Adjustment #{adjustment.id}: {error}",
+                level=messages.WARNING,
+            )
+
+        except CaptainEarningsAdjustment.DoesNotExist:
+            failed_count += 1
+
+            modeladmin.message_user(
+                request,
+                f"Adjustment #{adjustment.id} was not found.",
+                level=messages.ERROR,
+            )
+
+    if approved_count:
+        modeladmin.message_user(
+            request,
+            f"{approved_count} earnings adjustment(s) approved successfully.",
+            level=messages.SUCCESS,
+        )
+
+    if failed_count:
+        modeladmin.message_user(
+            request,
+            f"{failed_count} adjustment(s) could not be approved.",
+            level=messages.WARNING,
+        )
+
+
+@admin.action(description="Reject Selected Earnings Adjustments")
+def reject_earnings_adjustments(modeladmin, request, queryset):
+
+    rejected_count = 0
+    failed_count = 0
+
+    for adjustment in queryset:
+        try:
+            reject_earnings_adjustment(
+                adjustment.id,
+                request.user,
+                admin_note=adjustment.admin_note or "",
+            )
+
+            rejected_count += 1
+
+        except ValueError as error:
+            failed_count += 1
+
+            modeladmin.message_user(
+                request,
+                f"Adjustment #{adjustment.id}: {error}",
+                level=messages.WARNING,
+            )
+
+        except CaptainEarningsAdjustment.DoesNotExist:
+            failed_count += 1
+
+            modeladmin.message_user(
+                request,
+                f"Adjustment #{adjustment.id} was not found.",
+                level=messages.ERROR,
+            )
+
+    if rejected_count:
+        modeladmin.message_user(
+            request,
+            f"{rejected_count} earnings adjustment(s) rejected successfully.",
+            level=messages.SUCCESS,
+        )
+
+    if failed_count:
+        modeladmin.message_user(
+            request,
+            f"{failed_count} adjustment(s) could not be rejected.",
+            level=messages.WARNING,
+        )
+
+
+# ==========================================================
+# CAPTAIN EARNINGS ADJUSTMENT ADMIN
+# ==========================================================
+
+@admin.register(CaptainEarningsAdjustment)
+class CaptainEarningsAdjustmentAdmin(admin.ModelAdmin):
+
+    list_display = (
+        "id",
+        "captain",
+        "adjustment_type",
+        "amount",
+        "status",
+        "created_by",
+        "reviewed_by",
+        "created_at",
+        "reviewed_at",
+    )
+
+    list_filter = (
+        "adjustment_type",
+        "status",
+        "created_at",
+    )
+
+    search_fields = (
+        "captain__username",
+        "captain__email",
+        "reason",
+    )
+
+    ordering = ("-created_at",)
+
+    readonly_fields = (
+        "status",
+        "reviewed_by",
+        "wallet_transaction",
+        "reviewed_at",
+        "created_at",
+    )
+
+    actions = [
+        approve_earnings_adjustments,
+        reject_earnings_adjustments,
+    ]
+
+    fieldsets = (
+        ("Adjustment Details", {
+            "fields": (
+                "captain",
+                "adjustment_type",
+                "amount",
+                "reason",
+            )
+        }),
+        ("Review", {
+            "fields": (
+                "status",
+                "admin_note",
+                "created_by",
+                "reviewed_by",
+                "reviewed_at",
+                "wallet_transaction",
+            )
+        }),
+        ("System Information", {
+            "fields": ("created_at",)
+        }),
+    )
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).select_related(
+            "captain",
+            "created_by",
+            "reviewed_by",
+            "wallet_transaction",
+        )
+
+
+# ==========================================================
+# CAPTAIN PAYMENT DISPUTE ADMIN
+# ==========================================================
+
+@admin.register(CaptainPaymentDispute)
+class CaptainPaymentDisputeAdmin(admin.ModelAdmin):
+
+    list_display = (
+        "id",
+        "captain",
+        "subject",
+        "status",
+        "withdrawal",
+        "wallet_transaction",
+        "reviewed_by",
+        "created_at",
+        "resolved_at",
+    )
+
+    list_filter = (
+        "status",
+        "created_at",
+        "updated_at",
+    )
+
+    search_fields = (
+        "captain__username",
+        "captain__email",
+        "subject",
+        "description",
+    )
+
+    ordering = ("-created_at",)
+
+    readonly_fields = (
+        "captain",
+        "withdrawal",
+        "wallet_transaction",
+        "subject",
+        "description",
+        "reviewed_by",
+        "created_at",
+        "updated_at",
+        "resolved_at",
+    )
+
+    fieldsets = (
+        ("Captain Complaint", {
+            "fields": (
+                "captain",
+                "subject",
+                "description",
+                "withdrawal",
+                "wallet_transaction",
+            )
+        }),
+        ("Admin Response", {
+            "fields": (
+                "status",
+                "admin_response",
+                "reviewed_by",
+                "resolved_at",
+            )
+        }),
+        ("System Information", {
+            "fields": (
+                "created_at",
+                "updated_at",
+            )
+        }),
+    )
