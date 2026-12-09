@@ -12,14 +12,22 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # =========================
 # Security
 # =========================
-SECRET_KEY = os.environ.get('DJANGO_SECRET_KEY', 'your-secret-key')
+SECRET_KEY = os.environ.get(
+    'DJANGO_SECRET_KEY',
+    os.environ.get('SECRET_KEY', 'your-secret-key')
+)
 
-DEBUG = os.environ.get('DJANGO_DEBUG', 'False') == 'True'
+DEBUG = os.environ.get(
+    'DJANGO_DEBUG', 'False'
+).strip().lower() == 'true'
 
 ALLOWED_HOSTS = [
-    "maakaswaad.onrender.com",
-    "localhost",
-    "127.0.0.1",
+    host.strip()
+    for host in os.environ.get(
+        'DJANGO_ALLOWED_HOSTS',
+        'maakaswaad.onrender.com,localhost,127.0.0.1'
+    ).split(',')
+    if host.strip()
 ]
 
 # =========================
@@ -29,6 +37,8 @@ CSRF_TRUSTED_ORIGINS = [
     "https://maakaswaad.onrender.com",
     "http://localhost:60933",
     "http://127.0.0.1:60933",
+    "http://localhost:7956",
+    "http://127.0.0.1:7956",
 ]
 
 # =========================
@@ -72,7 +82,7 @@ MIDDLEWARE = [
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
 
-    # CSRF disabled for API-based mobile apps
+    # CSRF middleware remains disabled as in your original file
     # 'django.middleware.csrf.CsrfViewMiddleware',
 
     'django.contrib.auth.middleware.AuthenticationMiddleware',
@@ -83,17 +93,12 @@ MIDDLEWARE = [
 # =========================
 # CORS Settings
 # =========================
-
-# Allow Flutter Web local development and other API clients
 CORS_ALLOW_ALL_ORIGINS = True
 
-# Do not use browser cookies for these API requests
 CORS_ALLOW_CREDENTIALS = False
 
-# Apply CORS to API endpoints
 CORS_URLS_REGEX = r'^/api/.*$'
 
-# Cache successful preflight responses
 CORS_PREFLIGHT_MAX_AGE = 86400
 
 # =========================
@@ -136,10 +141,22 @@ DATABASES = {
 # Password Validators
 # =========================
 AUTH_PASSWORD_VALIDATORS = [
-    {'NAME': 'django.contrib.auth.password_validation.UserAttributeSimilarityValidator'},
-    {'NAME': 'django.contrib.auth.password_validation.MinimumLengthValidator'},
-    {'NAME': 'django.contrib.auth.password_validation.CommonPasswordValidator'},
-    {'NAME': 'django.contrib.auth.password_validation.NumericPasswordValidator'},
+    {
+        'NAME':
+        'django.contrib.auth.password_validation.UserAttributeSimilarityValidator'
+    },
+    {
+        'NAME':
+        'django.contrib.auth.password_validation.MinimumLengthValidator'
+    },
+    {
+        'NAME':
+        'django.contrib.auth.password_validation.CommonPasswordValidator'
+    },
+    {
+        'NAME':
+        'django.contrib.auth.password_validation.NumericPasswordValidator'
+    },
 ]
 
 # =========================
@@ -156,7 +173,9 @@ USE_TZ = True
 STATIC_URL = '/static/'
 STATIC_ROOT = BASE_DIR / "staticfiles"
 
-STATICFILES_STORAGE = "whitenoise.storage.CompressedManifestStaticFilesStorage"
+STATICFILES_STORAGE = (
+    "whitenoise.storage.CompressedManifestStaticFilesStorage"
+)
 
 MEDIA_URL = '/media/'
 MEDIA_ROOT = BASE_DIR / "media"
@@ -200,16 +219,22 @@ RAZORPAY_KEY_SECRET = os.environ.get('RAZORPAY_KEY_SECRET', '')
 # Email Setup
 # =========================
 if DEBUG:
-    EMAIL_BACKEND = "django.core.mail.backends.console.EmailBackend"
+    EMAIL_BACKEND = (
+        "django.core.mail.backends.console.EmailBackend"
+    )
 else:
-    EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
-    EMAIL_HOST = os.environ.get("EMAIL_HOST", "smtp.gmail.com")
+    EMAIL_BACKEND = (
+        "django.core.mail.backends.smtp.EmailBackend"
+    )
+    EMAIL_HOST = os.environ.get(
+        "EMAIL_HOST", "smtp.gmail.com"
+    )
     EMAIL_PORT = int(os.environ.get("EMAIL_PORT", 587))
     EMAIL_USE_TLS = True
     EMAIL_HOST_USER = os.environ.get("EMAIL_HOST_USER")
     EMAIL_HOST_PASSWORD = os.environ.get("EMAIL_HOST_PASSWORD")
 
-DEFAULT_FROM_EMAIL = "no-reply@maakaswad.com"
+DEFAULT_FROM_EMAIL = "no-reply@maakaswaad.com"
 
 # =========================
 # Firebase Admin SDK
