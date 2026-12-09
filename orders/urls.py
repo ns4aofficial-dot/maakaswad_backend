@@ -1,5 +1,4 @@
-﻿
-from django.urls import path
+﻿from django.urls import path
 
 from .views import (
     # Customer
@@ -32,6 +31,7 @@ from .views import (
     CaptainRejectOrderView,
     AssignCaptainView,
     CaptainEarningsView,
+    CaptainEarningsChartView,
     CaptainDashboardView,
 
     # Captain Notifications
@@ -82,6 +82,7 @@ urlpatterns = [
     path('captain/update-status/<int:order_id>/', CaptainUpdateStatusView.as_view(), name='captain-update-status'),
     path('assign-captain/<int:order_id>/', AssignCaptainView.as_view(), name='assign-captain'),
     path('captain/earnings/', CaptainEarningsView.as_view(), name='captain-earnings'),
+    path('captain/earnings-chart/', CaptainEarningsChartView.as_view(), name='captain-earnings-chart'),
     path('captain/dashboard/', CaptainDashboardView.as_view(), name='captain-dashboard'),
 
     # CAPTAIN NOTIFICATION APIs

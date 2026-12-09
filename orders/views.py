@@ -1407,3 +1407,78 @@ class CaptainWalletTransactionHistoryView(APIView):
             })
 
         return Response(data)
+
+# ==========================================================
+# CAPTAIN EARNINGS CHART
+# GET /api/orders/captain/earnings-chart/?period=7|30
+# ==========================================================
+
+class CaptainEarningsChartView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        if request.user.role != "captain":
+            return Response(
+                {"detail": "Only captains can view earnings charts."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        try:
+            period = int(request.query_params.get("period", 7))
+        except (TypeError, ValueError):
+            return Response(
+                {"detail": "Period must be 7 or 30."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if period not in (7, 30):
+            return Response(
+                {"detail": "Period must be 7 or 30."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        from datetime import timedelta
+        from django.db.models import Count
+        from django.db.models.functions import TruncDate
+
+        today = now().date()
+        start_date = today - timedelta(days=period - 1)
+
+        daily_rows = (
+            Order.objects.filter(
+                assigned_captain=request.user,
+                status="delivered",
+                created_at__date__gte=start_date,
+                created_at__date__lte=today,
+            )
+            .annotate(day=TruncDate("created_at"))
+            .values("day")
+            .annotate(
+                earnings=Sum("delivery_fee"),
+                orders_count=Count("id"),
+            )
+            .order_by("day")
+        )
+
+        earnings_by_date = {row["day"]: row for row in daily_rows}
+        chart_data = []
+
+        for offset in range(period):
+            current_day = start_date + timedelta(days=offset)
+            row = earnings_by_date.get(current_day, {})
+            chart_data.append({
+                "date": current_day.isoformat(),
+                "earnings": str(row.get("earnings") or Decimal("0.00")),
+                "orders": row.get("orders_count", 0),
+            })
+
+        total_earnings = sum(
+            (Decimal(item["earnings"]) for item in chart_data),
+            Decimal("0.00"),
+        )
+
+        return Response({
+            "period": period,
+            "total_earnings": str(total_earnings),
+            "chart": chart_data,
+        })
