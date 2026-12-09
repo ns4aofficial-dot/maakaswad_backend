@@ -1,3 +1,4 @@
+﻿
 from django.urls import path
 
 from .views import (
@@ -39,6 +40,14 @@ from .views import (
     CaptainNotificationMarkReadView,
     CaptainNotificationReadAllView,
     CaptainNotificationClearView,
+
+    # Captain Wallet
+    CaptainWalletSummaryView,
+    CaptainBankAccountListCreateView,
+    CaptainBankAccountDeleteView,
+    CaptainWithdrawalRequestView,
+    CaptainWithdrawalHistoryView,
+    CaptainWalletTransactionHistoryView,
 )
 
 
@@ -81,4 +90,12 @@ urlpatterns = [
     path('captain/notifications/<int:notification_id>/read/', CaptainNotificationMarkReadView.as_view(), name='captain-notification-mark-read'),
     path('captain/notifications/read-all/', CaptainNotificationReadAllView.as_view(), name='captain-notifications-read-all'),
     path('captain/notifications/clear/', CaptainNotificationClearView.as_view(), name='captain-notifications-clear'),
+
+    # CAPTAIN WALLET APIs
+    path('captain/wallet/', CaptainWalletSummaryView.as_view(), name='captain-wallet'),
+    path('captain/bank-accounts/', CaptainBankAccountListCreateView.as_view(), name='captain-bank-accounts'),
+    path('captain/bank-accounts/<int:account_id>/', CaptainBankAccountDeleteView.as_view(), name='captain-bank-account-delete'),
+    path('captain/withdraw/', CaptainWithdrawalRequestView.as_view(), name='captain-withdraw'),
+    path('captain/withdrawals/', CaptainWithdrawalHistoryView.as_view(), name='captain-withdrawal-history'),
+    path('captain/transactions/', CaptainWalletTransactionHistoryView.as_view(), name='captain-wallet-transactions'),
 ]

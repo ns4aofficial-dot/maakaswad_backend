@@ -12,7 +12,15 @@ from rest_framework import generics, permissions, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .models import Order, DeliveryAddress, CaptainNotification
+from .models import (
+    Order,
+    DeliveryAddress,
+    CaptainNotification,
+    CaptainWallet,
+    CaptainBankAccount,
+    CaptainWithdrawal,
+    CaptainWalletTransaction,
+)
 from .notification_service import (
     send_order_notification_to_captains,
     send_captain_notification,
@@ -1075,3 +1083,327 @@ class CaptainNotificationClearView(APIView):
             "detail": "Notifications cleared successfully.",
             "deleted_count": deleted_count
         })
+
+# ==========================================================
+# CAPTAIN WALLET - SUMMARY
+# GET /api/orders/captain/wallet/
+# ==========================================================
+
+class CaptainWalletSummaryView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        if request.user.role != "captain":
+            return Response(
+                {"detail": "Only captains can access the wallet."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        from .wallet_services import get_or_create_wallet
+
+        wallet = get_or_create_wallet(request.user)
+
+        delivered_orders = Order.objects.filter(
+            assigned_captain=request.user,
+            status="delivered"
+        )
+        today = now().date()
+        month_start = today.replace(day=1)
+
+        today_earnings = delivered_orders.filter(
+            created_at__date=today
+        ).aggregate(total=Sum("delivery_fee"))["total"] or Decimal("0.00")
+
+        week_earnings = delivered_orders.filter(
+            created_at__gte=now() - timedelta(days=7)
+        ).aggregate(total=Sum("delivery_fee"))["total"] or Decimal("0.00")
+
+        month_earnings = delivered_orders.filter(
+            created_at__date__gte=month_start
+        ).aggregate(total=Sum("delivery_fee"))["total"] or Decimal("0.00")
+
+        return Response({
+            "lifetime_earnings": str(wallet.lifetime_earnings),
+            "available_balance": str(wallet.available_balance),
+            "pending_balance": str(wallet.pending_balance),
+            "today_earnings": str(today_earnings),
+            "week_earnings": str(week_earnings),
+            "month_earnings": str(month_earnings),
+            "delivered_orders": delivered_orders.count(),
+        })
+
+
+# ==========================================================
+# CAPTAIN WALLET - BANK ACCOUNTS
+# GET/POST /api/orders/captain/bank-accounts/
+# ==========================================================
+
+class CaptainBankAccountListCreateView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        if request.user.role != "captain":
+            return Response(
+                {"detail": "Only captains can view bank accounts."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        accounts = CaptainBankAccount.objects.filter(
+            captain=request.user
+        ).order_by("-is_primary", "-created_at")
+
+        data = []
+        for account in accounts:
+            number = account.account_number or ""
+            masked_number = (
+                ("*" * max(len(number) - 4, 0)) + number[-4:]
+                if number else ""
+            )
+            data.append({
+                "id": account.id,
+                "account_holder_name": account.account_holder_name,
+                "bank_name": account.bank_name,
+                "account_number_masked": masked_number,
+                "ifsc_code": account.ifsc_code,
+                "is_verified": account.is_verified,
+                "is_primary": account.is_primary,
+                "created_at": account.created_at,
+            })
+
+        return Response(data)
+
+    def post(self, request):
+        if request.user.role != "captain":
+            return Response(
+                {"detail": "Only captains can add bank accounts."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        holder = str(request.data.get("account_holder_name", "")).strip()
+        bank = str(request.data.get("bank_name", "")).strip()
+        account_number = str(request.data.get("account_number", "")).strip()
+        ifsc = str(request.data.get("ifsc_code", "")).strip().upper()
+
+        if not all([holder, bank, account_number, ifsc]):
+            return Response(
+                {"detail": "Account holder, bank name, account number and IFSC are required."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if not account_number.isdigit() or not (8 <= len(account_number) <= 20):
+            return Response(
+                {"detail": "Enter a valid bank account number."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if len(ifsc) != 11:
+            return Response(
+                {"detail": "Enter a valid 11-character IFSC code."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        is_first_account = not CaptainBankAccount.objects.filter(
+            captain=request.user
+        ).exists()
+
+        account = CaptainBankAccount.objects.create(
+            captain=request.user,
+            account_holder_name=holder,
+            bank_name=bank,
+            account_number=account_number,
+            ifsc_code=ifsc,
+            is_primary=is_first_account,
+            is_verified=False,
+        )
+
+        return Response({
+            "detail": "Bank account added. Admin verification is required before withdrawal.",
+            "id": account.id,
+            "account_holder_name": account.account_holder_name,
+            "bank_name": account.bank_name,
+            "account_number_masked": ("*" * max(len(account_number) - 4, 0)) + account_number[-4:],
+            "ifsc_code": account.ifsc_code,
+            "is_verified": account.is_verified,
+            "is_primary": account.is_primary,
+        }, status=status.HTTP_201_CREATED)
+
+
+# ==========================================================
+# CAPTAIN WALLET - DELETE BANK ACCOUNT
+# DELETE /api/orders/captain/bank-accounts/<account_id>/
+# ==========================================================
+
+class CaptainBankAccountDeleteView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def delete(self, request, account_id):
+        if request.user.role != "captain":
+            return Response(
+                {"detail": "Only captains can delete bank accounts."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        account = get_object_or_404(
+            CaptainBankAccount,
+            id=account_id,
+            captain=request.user
+        )
+
+        if CaptainWithdrawal.objects.filter(
+            bank_account=account,
+            status__in=["pending", "approved", "processing"]
+        ).exists():
+            return Response(
+                {"detail": "This bank account is linked to an active withdrawal."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        account.delete()
+        return Response({"detail": "Bank account deleted successfully."})
+
+
+# ==========================================================
+# CAPTAIN WALLET - REQUEST WITHDRAWAL
+# POST /api/orders/captain/withdraw/
+# ==========================================================
+
+class CaptainWithdrawalRequestView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request):
+        if request.user.role != "captain":
+            return Response(
+                {"detail": "Only captains can request withdrawals."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        bank_account_id = request.data.get("bank_account_id")
+        raw_amount = request.data.get("amount")
+
+        try:
+            amount = Decimal(str(raw_amount)).quantize(Decimal("0.01"))
+        except (InvalidOperation, TypeError, ValueError):
+            return Response(
+                {"detail": "Enter a valid withdrawal amount."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if amount <= Decimal("0.00"):
+            return Response(
+                {"detail": "Withdrawal amount must be greater than zero."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if amount < Decimal("100.00"):
+            return Response(
+                {"detail": "Minimum withdrawal amount is ₹100."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        try:
+            bank_account = CaptainBankAccount.objects.get(
+                id=bank_account_id,
+                captain=request.user
+            )
+        except (CaptainBankAccount.DoesNotExist, TypeError, ValueError):
+            return Response(
+                {"detail": "Select a valid bank account belonging to you."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        from .wallet_services import request_withdrawal
+
+        try:
+            withdrawal = request_withdrawal(
+                captain=request.user,
+                bank_account_id=bank_account.id,
+                amount=amount
+            )
+        except ValueError as exc:
+            return Response(
+                {"detail": str(exc)},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        return Response({
+            "detail": "Withdrawal request submitted for admin approval.",
+            "withdrawal_id": withdrawal.id,
+            "amount": str(withdrawal.amount),
+            "status": withdrawal.status,
+        }, status=status.HTTP_201_CREATED)
+
+
+# ==========================================================
+# CAPTAIN WALLET - WITHDRAWAL HISTORY
+# GET /api/orders/captain/withdrawals/
+# ==========================================================
+
+class CaptainWithdrawalHistoryView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        if request.user.role != "captain":
+            return Response(
+                {"detail": "Only captains can view withdrawal history."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        withdrawals = CaptainWithdrawal.objects.filter(
+            captain=request.user
+        ).select_related("bank_account").order_by("-requested_at")
+
+        data = []
+        for item in withdrawals:
+            number = item.bank_account.account_number or ""
+            masked_number = (
+                ("*" * max(len(number) - 4, 0)) + number[-4:]
+                if number else ""
+            )
+            data.append({
+                "id": item.id,
+                "amount": str(item.amount),
+                "status": item.status,
+                "bank_name": item.bank_account.bank_name,
+                "account_number_masked": masked_number,
+                "transaction_reference": item.transaction_reference,
+                "admin_note": item.admin_note,
+                "requested_at": item.requested_at,
+                "updated_at": item.updated_at,
+                "paid_at": item.paid_at,
+            })
+
+        return Response(data)
+
+
+# ==========================================================
+# CAPTAIN WALLET - TRANSACTION HISTORY
+# GET /api/orders/captain/transactions/
+# ==========================================================
+
+class CaptainWalletTransactionHistoryView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        if request.user.role != "captain":
+            return Response(
+                {"detail": "Only captains can view wallet transactions."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        transactions = CaptainWalletTransaction.objects.filter(
+            captain=request.user
+        ).select_related("order", "withdrawal").order_by("-created_at")
+
+        data = []
+        for item in transactions:
+            data.append({
+                "id": item.id,
+                "type": item.transaction_type,
+                "amount": str(item.amount),
+                "description": item.description,
+                "order_id": item.order_id,
+                "withdrawal_id": item.withdrawal_id,
+                "created_at": item.created_at,
+            })
+
+        return Response(data)
