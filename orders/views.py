@@ -612,8 +612,11 @@ class CaptainUpdateStatusView(APIView):
 
         try:
             with transaction.atomic():
+                # Lock only the Order row. PostgreSQL raises
+                # NotSupportedError when FOR UPDATE attempts to lock the
+                # nullable side of an outer join.
                 order = get_object_or_404(
-                    Order.objects.select_for_update(),
+                    Order.objects.select_for_update(of=("self",)),
                     id=order_id,
                     assigned_captain=request.user
                 )
