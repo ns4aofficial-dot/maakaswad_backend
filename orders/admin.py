@@ -1,5 +1,7 @@
-﻿
-from django.contrib import admin, messages
+﻿from django.contrib import admin, messages
+from django.core.exceptions import ValidationError
+from django.db import transaction
+from django.utils import timezone
 
 from .models import (
     Order,
@@ -21,6 +23,19 @@ from .earnings_services import (
     reject_earnings_adjustment,
 )
 
+from .wallet_services import (
+    approve_withdrawal,
+    process_withdrawal,
+    mark_withdrawal_paid,
+    reject_withdrawal,
+)
+
+
+def _service_error_text(error):
+    if isinstance(error, ValidationError):
+        return "; ".join(error.messages)
+    return str(error)
+
 
 # ==========================================================
 # ORDER ADMIN ACTIONS
@@ -28,17 +43,59 @@ from .earnings_services import (
 
 @admin.action(description="Accept Selected Orders")
 def accept_orders(modeladmin, request, queryset):
-    queryset.update(status="accepted")
+    updated = 0
+    for order in queryset:
+        if order.status != "pending":
+            continue
+        changed = Order.objects.filter(
+            pk=order.pk,
+            status="pending"
+        ).update(status="accepted")
+        updated += changed
+
+    modeladmin.message_user(
+        request,
+        f"{updated} order(s) accepted. Other orders were skipped because their status had changed.",
+        level=messages.SUCCESS if updated else messages.WARNING,
+    )
 
 
-@admin.action(description="Mark as Out for Delivery")
+@admin.action(description="Mark Selected Orders as Out for Delivery")
 def mark_out_for_delivery(modeladmin, request, queryset):
-    queryset.update(status="out_for_delivery")
+    updated = 0
+    for order in queryset:
+        if order.status not in ("picked_up", "assigned"):
+            continue
+        changed = Order.objects.filter(
+            pk=order.pk,
+            status=order.status
+        ).update(status="out_for_delivery")
+        updated += changed
+
+    modeladmin.message_user(
+        request,
+        f"{updated} order(s) marked out for delivery.",
+        level=messages.SUCCESS if updated else messages.WARNING,
+    )
 
 
 @admin.action(description="Reject / Cancel Selected Orders")
 def reject_orders(modeladmin, request, queryset):
-    queryset.update(status="cancelled")
+    updated = 0
+    for order in queryset:
+        if order.status not in ("pending", "accepted", "preparing"):
+            continue
+        changed = Order.objects.filter(
+            pk=order.pk,
+            status=order.status
+        ).update(status="cancelled")
+        updated += changed
+
+    modeladmin.message_user(
+        request,
+        f"{updated} order(s) cancelled. Orders already in delivery were skipped.",
+        level=messages.SUCCESS if updated else messages.WARNING,
+    )
 
 
 # ==========================================================
@@ -47,7 +104,6 @@ def reject_orders(modeladmin, request, queryset):
 
 @admin.register(Order)
 class OrderAdmin(admin.ModelAdmin):
-
     list_display = (
         "id",
         "user",
@@ -57,11 +113,13 @@ class OrderAdmin(admin.ModelAdmin):
         "total_amount",
         "delivery_fee",
         "created_at",
+        "delivered_at",
     )
 
     list_filter = (
         "status",
         "created_at",
+        "delivered_at",
     )
 
     search_fields = (
@@ -79,6 +137,11 @@ class OrderAdmin(admin.ModelAdmin):
         reject_orders,
     ]
 
+    readonly_fields = (
+        "created_at",
+        "delivered_at",
+    )
+
 
 # ==========================================================
 # ORDER ITEM ADMIN
@@ -86,7 +149,6 @@ class OrderAdmin(admin.ModelAdmin):
 
 @admin.register(OrderItem)
 class OrderItemAdmin(admin.ModelAdmin):
-
     list_display = (
         "order",
         "food_item",
@@ -109,7 +171,6 @@ class OrderItemAdmin(admin.ModelAdmin):
 
 @admin.register(DeliveryAddress)
 class DeliveryAddressAdmin(admin.ModelAdmin):
-
     list_display = (
         "user",
         "full_name",
@@ -127,9 +188,7 @@ class DeliveryAddressAdmin(admin.ModelAdmin):
         "phone",
     )
 
-    list_filter = (
-        "city",
-    )
+    list_filter = ("city",)
 
 
 # ==========================================================
@@ -138,7 +197,6 @@ class DeliveryAddressAdmin(admin.ModelAdmin):
 
 @admin.register(CaptainNotification)
 class CaptainNotificationAdmin(admin.ModelAdmin):
-
     list_display = (
         "id",
         "captain",
@@ -169,7 +227,6 @@ class CaptainNotificationAdmin(admin.ModelAdmin):
 
 @admin.register(CaptainWallet)
 class CaptainWalletAdmin(admin.ModelAdmin):
-
     list_display = (
         "captain",
         "lifetime_earnings",
@@ -184,13 +241,16 @@ class CaptainWalletAdmin(admin.ModelAdmin):
     )
 
     ordering = ("-updated_at",)
-
-    readonly_fields = (
-        "updated_at",
-    )
+    readonly_fields = ("updated_at",)
 
     def get_queryset(self, request):
         return super().get_queryset(request).select_related("captain")
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
 
 
 # ==========================================================
@@ -199,17 +259,26 @@ class CaptainWalletAdmin(admin.ModelAdmin):
 
 @admin.action(description="Verify Selected Bank Accounts")
 def verify_bank_accounts(modeladmin, request, queryset):
-    queryset.update(is_verified=True)
+    updated = queryset.update(is_verified=True)
+    modeladmin.message_user(
+        request,
+        f"{updated} bank account(s) verified.",
+        level=messages.SUCCESS,
+    )
 
 
 @admin.action(description="Unverify Selected Bank Accounts")
 def unverify_bank_accounts(modeladmin, request, queryset):
-    queryset.update(is_verified=False)
+    updated = queryset.update(is_verified=False)
+    modeladmin.message_user(
+        request,
+        f"{updated} bank account(s) unverified.",
+        level=messages.WARNING,
+    )
 
 
 @admin.register(CaptainBankAccount)
 class CaptainBankAccountAdmin(admin.ModelAdmin):
-
     list_display = (
         "captain",
         "account_holder_name",
@@ -239,6 +308,8 @@ class CaptainBankAccountAdmin(admin.ModelAdmin):
     ]
 
     readonly_fields = (
+        "captain",
+        "account_number",
         "created_at",
         "updated_at",
     )
@@ -248,12 +319,156 @@ class CaptainBankAccountAdmin(admin.ModelAdmin):
 
 
 # ==========================================================
+# CAPTAIN WITHDRAWAL ADMIN ACTIONS
+# ==========================================================
+
+@admin.action(description="Approve Selected Withdrawal Requests")
+def approve_withdrawals_action(modeladmin, request, queryset):
+    success_count = 0
+    failed_count = 0
+
+    for item in queryset:
+        try:
+            approve_withdrawal(item.id, admin_user=request.user)
+            success_count += 1
+        except (ValidationError, ValueError) as error:
+            failed_count += 1
+            modeladmin.message_user(
+                request,
+                f"Withdrawal #{item.id}: {_service_error_text(error)}",
+                level=messages.WARNING,
+            )
+
+    if success_count:
+        modeladmin.message_user(
+            request,
+            f"{success_count} withdrawal(s) approved.",
+            level=messages.SUCCESS,
+        )
+    if failed_count:
+        modeladmin.message_user(
+            request,
+            f"{failed_count} withdrawal(s) could not be approved.",
+            level=messages.WARNING,
+        )
+
+
+@admin.action(description="Move Approved Withdrawals to Processing")
+def process_withdrawals_action(modeladmin, request, queryset):
+    success_count = 0
+    failed_count = 0
+
+    for item in queryset:
+        try:
+            process_withdrawal(item.id, admin_user=request.user)
+            success_count += 1
+        except (ValidationError, ValueError) as error:
+            failed_count += 1
+            modeladmin.message_user(
+                request,
+                f"Withdrawal #{item.id}: {_service_error_text(error)}",
+                level=messages.WARNING,
+            )
+
+    if success_count:
+        modeladmin.message_user(
+            request,
+            f"{success_count} withdrawal(s) moved to processing.",
+            level=messages.SUCCESS,
+        )
+    if failed_count:
+        modeladmin.message_user(
+            request,
+            f"{failed_count} withdrawal(s) could not be processed.",
+            level=messages.WARNING,
+        )
+
+
+@admin.action(description="Mark Selected Withdrawals as Paid (requires transaction reference)")
+def mark_withdrawals_paid_action(modeladmin, request, queryset):
+    success_count = 0
+    failed_count = 0
+
+    for item in queryset:
+        if not item.transaction_reference:
+            failed_count += 1
+            modeladmin.message_user(
+                request,
+                f"Withdrawal #{item.id}: enter the bank transaction reference on its detail page first.",
+                level=messages.WARNING,
+            )
+            continue
+
+        try:
+            mark_withdrawal_paid(
+                item.id,
+                transaction_reference=item.transaction_reference,
+                admin_user=request.user,
+            )
+            success_count += 1
+        except (ValidationError, ValueError) as error:
+            failed_count += 1
+            modeladmin.message_user(
+                request,
+                f"Withdrawal #{item.id}: {_service_error_text(error)}",
+                level=messages.WARNING,
+            )
+
+    if success_count:
+        modeladmin.message_user(
+            request,
+            f"{success_count} withdrawal(s) marked paid.",
+            level=messages.SUCCESS,
+        )
+    if failed_count:
+        modeladmin.message_user(
+            request,
+            f"{failed_count} withdrawal(s) were not marked paid.",
+            level=messages.WARNING,
+        )
+
+
+@admin.action(description="Reject Selected Pending Withdrawals")
+def reject_withdrawals_action(modeladmin, request, queryset):
+    success_count = 0
+    failed_count = 0
+
+    for item in queryset:
+        try:
+            reject_withdrawal(
+                item.id,
+                admin_user=request.user,
+                admin_note=item.admin_note or "",
+            )
+            success_count += 1
+        except (ValidationError, ValueError) as error:
+            failed_count += 1
+            modeladmin.message_user(
+                request,
+                f"Withdrawal #{item.id}: {_service_error_text(error)}",
+                level=messages.WARNING,
+            )
+
+    if success_count:
+        modeladmin.message_user(
+            request,
+            f"{success_count} withdrawal(s) rejected and balances refunded.",
+            level=messages.SUCCESS,
+        )
+    if failed_count:
+        modeladmin.message_user(
+            request,
+            f"{failed_count} withdrawal(s) could not be rejected.",
+            level=messages.WARNING,
+        )
+
+
+# ==========================================================
 # CAPTAIN WITHDRAWAL ADMIN
 # ==========================================================
 
 @admin.register(CaptainWithdrawal)
 class CaptainWithdrawalAdmin(admin.ModelAdmin):
-
     list_display = (
         "id",
         "captain",
@@ -262,12 +477,16 @@ class CaptainWithdrawalAdmin(admin.ModelAdmin):
         "bank_account",
         "transaction_reference",
         "requested_at",
+        "reviewed_at",
+        "processed_at",
         "paid_at",
     )
 
     list_filter = (
         "status",
         "requested_at",
+        "reviewed_at",
+        "processed_at",
         "paid_at",
     )
 
@@ -285,11 +504,31 @@ class CaptainWithdrawalAdmin(admin.ModelAdmin):
         "amount",
         "requested_at",
         "updated_at",
+        "reviewed_by",
+        "reviewed_at",
+        "processed_at",
         "paid_at",
     )
 
+    actions = [
+        approve_withdrawals_action,
+        process_withdrawals_action,
+        mark_withdrawals_paid_action,
+        reject_withdrawals_action,
+    ]
+
     def has_add_permission(self, request):
         return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).select_related(
+            "captain",
+            "bank_account",
+            "reviewed_by",
+        )
 
 
 # ==========================================================
@@ -298,7 +537,6 @@ class CaptainWithdrawalAdmin(admin.ModelAdmin):
 
 @admin.register(CaptainWalletTransaction)
 class CaptainWalletTransactionAdmin(admin.ModelAdmin):
-
     list_display = (
         "id",
         "captain",
@@ -347,7 +585,6 @@ class CaptainWalletTransactionAdmin(admin.ModelAdmin):
 
 @admin.register(CaptainIncentiveCampaign)
 class CaptainIncentiveCampaignAdmin(admin.ModelAdmin):
-
     list_display = (
         "id",
         "title",
@@ -372,10 +609,7 @@ class CaptainIncentiveCampaignAdmin(admin.ModelAdmin):
     )
 
     ordering = ("-created_at",)
-
-    readonly_fields = (
-        "created_at",
-    )
+    readonly_fields = ("created_at",)
 
     fieldsets = (
         ("Campaign Details", {
@@ -410,7 +644,6 @@ class CaptainIncentiveCampaignAdmin(admin.ModelAdmin):
 
 @admin.register(CaptainIncentiveReward)
 class CaptainIncentiveRewardAdmin(admin.ModelAdmin):
-
     list_display = (
         "id",
         "captain",
@@ -463,7 +696,6 @@ class CaptainIncentiveRewardAdmin(admin.ModelAdmin):
 
 @admin.action(description="Approve Selected Earnings Adjustments")
 def approve_earnings_adjustments(modeladmin, request, queryset):
-
     approved_count = 0
     failed_count = 0
 
@@ -473,21 +705,16 @@ def approve_earnings_adjustments(modeladmin, request, queryset):
                 adjustment.id,
                 request.user,
             )
-
             approved_count += 1
-
-        except ValueError as error:
+        except (ValidationError, ValueError) as error:
             failed_count += 1
-
             modeladmin.message_user(
                 request,
-                f"Adjustment #{adjustment.id}: {error}",
+                f"Adjustment #{adjustment.id}: {_service_error_text(error)}",
                 level=messages.WARNING,
             )
-
         except CaptainEarningsAdjustment.DoesNotExist:
             failed_count += 1
-
             modeladmin.message_user(
                 request,
                 f"Adjustment #{adjustment.id} was not found.",
@@ -500,7 +727,6 @@ def approve_earnings_adjustments(modeladmin, request, queryset):
             f"{approved_count} earnings adjustment(s) approved successfully.",
             level=messages.SUCCESS,
         )
-
     if failed_count:
         modeladmin.message_user(
             request,
@@ -511,7 +737,6 @@ def approve_earnings_adjustments(modeladmin, request, queryset):
 
 @admin.action(description="Reject Selected Earnings Adjustments")
 def reject_earnings_adjustments(modeladmin, request, queryset):
-
     rejected_count = 0
     failed_count = 0
 
@@ -522,21 +747,16 @@ def reject_earnings_adjustments(modeladmin, request, queryset):
                 request.user,
                 admin_note=adjustment.admin_note or "",
             )
-
             rejected_count += 1
-
-        except ValueError as error:
+        except (ValidationError, ValueError) as error:
             failed_count += 1
-
             modeladmin.message_user(
                 request,
-                f"Adjustment #{adjustment.id}: {error}",
+                f"Adjustment #{adjustment.id}: {_service_error_text(error)}",
                 level=messages.WARNING,
             )
-
         except CaptainEarningsAdjustment.DoesNotExist:
             failed_count += 1
-
             modeladmin.message_user(
                 request,
                 f"Adjustment #{adjustment.id} was not found.",
@@ -549,7 +769,6 @@ def reject_earnings_adjustments(modeladmin, request, queryset):
             f"{rejected_count} earnings adjustment(s) rejected successfully.",
             level=messages.SUCCESS,
         )
-
     if failed_count:
         modeladmin.message_user(
             request,
@@ -564,7 +783,6 @@ def reject_earnings_adjustments(modeladmin, request, queryset):
 
 @admin.register(CaptainEarningsAdjustment)
 class CaptainEarningsAdjustmentAdmin(admin.ModelAdmin):
-
     list_display = (
         "id",
         "captain",
@@ -643,7 +861,6 @@ class CaptainEarningsAdjustmentAdmin(admin.ModelAdmin):
 
 @admin.register(CaptainPaymentDispute)
 class CaptainPaymentDisputeAdmin(admin.ModelAdmin):
-
     list_display = (
         "id",
         "captain",
@@ -708,3 +925,21 @@ class CaptainPaymentDisputeAdmin(admin.ModelAdmin):
             )
         }),
     )
+
+    def save_model(self, request, obj, form, change):
+        if change and "status" in form.changed_data:
+            obj.reviewed_by = request.user
+            if obj.status in ("resolved", "closed") and not obj.resolved_at:
+                obj.resolved_at = timezone.now()
+            elif obj.status not in ("resolved", "closed"):
+                obj.resolved_at = None
+
+        super().save_model(request, obj, form, change)
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).select_related(
+            "captain",
+            "withdrawal",
+            "wallet_transaction",
+            "reviewed_by",
+        )

@@ -17,30 +17,16 @@ class DeliveryAddress(models.Model):
         on_delete=models.CASCADE,
         related_name="delivery_addresses"
     )
-
-    full_name = models.CharField(
-        max_length=100,
-        null=True,
-        blank=True
-    )
-
+    full_name = models.CharField(max_length=100, null=True, blank=True)
     address = models.TextField()
     city = models.CharField(max_length=100)
     pincode = models.CharField(max_length=10)
     phone = models.CharField(max_length=15)
-
     latitude = models.DecimalField(
-        max_digits=9,
-        decimal_places=6,
-        null=True,
-        blank=True
+        max_digits=9, decimal_places=6, null=True, blank=True
     )
-
     longitude = models.DecimalField(
-        max_digits=9,
-        decimal_places=6,
-        null=True,
-        blank=True
+        max_digits=9, decimal_places=6, null=True, blank=True
     )
 
     def __str__(self):
@@ -111,6 +97,13 @@ class Order(models.Model):
     )
 
     created_at = models.DateTimeField(auto_now_add=True)
+
+    # Actual delivery completion time.
+    delivered_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        db_index=True
+    )
 
     status = models.CharField(
         max_length=30,
@@ -223,9 +216,7 @@ class CaptainNotification(models.Model):
     title = models.CharField(max_length=200)
     message = models.TextField()
     notification_type = models.CharField(max_length=100)
-
     is_read = models.BooleanField(default=False)
-
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -291,10 +282,19 @@ class CaptainBankAccount(models.Model):
     ifsc_code = models.CharField(max_length=20)
 
     is_verified = models.BooleanField(default=False)
-    is_primary = models.BooleanField(default=True)
+    is_primary = models.BooleanField(default=False)
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["captain"],
+                condition=Q(is_primary=True),
+                name="unique_primary_bank_account_per_captain"
+            )
+        ]
 
     def __str__(self):
         return f"{self.captain.username} - {self.bank_name}"
@@ -347,6 +347,25 @@ class CaptainWithdrawal(models.Model):
     admin_note = models.TextField(
         blank=True,
         null=True
+    )
+
+    # Admin audit information
+    reviewed_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="reviewed_captain_withdrawals"
+    )
+
+    reviewed_at = models.DateTimeField(
+        null=True,
+        blank=True
+    )
+
+    processed_at = models.DateTimeField(
+        null=True,
+        blank=True
     )
 
     requested_at = models.DateTimeField(auto_now_add=True)
@@ -434,7 +453,6 @@ class CaptainWalletTransaction(models.Model):
 
 # ==========================================================
 # CAPTAIN INCENTIVE CAMPAIGN
-# Admin creates daily / weekly incentive campaigns
 # ==========================================================
 
 class CaptainIncentiveCampaign(models.Model):
@@ -465,7 +483,6 @@ class CaptainIncentiveCampaign(models.Model):
     end_at = models.DateTimeField()
 
     is_active = models.BooleanField(default=True)
-
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -569,7 +586,6 @@ class CaptainIncentiveReward(models.Model):
 
 # ==========================================================
 # CAPTAIN EARNINGS ADJUSTMENT
-# Admin-reviewed bonus / deduction / correction
 # ==========================================================
 
 class CaptainEarningsAdjustment(models.Model):

@@ -4,6 +4,7 @@ from datetime import timedelta
 from decimal import Decimal, InvalidOperation
 
 from django.db import transaction
+from django.core.exceptions import ValidationError
 from django.db.models import Q, Sum, F
 from django.utils.timezone import now
 from django.shortcuts import get_object_or_404
@@ -628,7 +629,12 @@ class CaptainUpdateStatusView(APIView):
                 )
 
             order.status = new_status
-            order.save(update_fields=["status"])
+            update_fields = ["status"]
+            if new_status == "delivered":
+                # Record the actual delivery completion time exactly once.
+                order.delivered_at = now()
+                update_fields.append("delivered_at")
+            order.save(update_fields=update_fields)
 
             captain_id = request.user.id
             updated_order_id = order.id
@@ -662,18 +668,22 @@ class CaptainUpdateStatusView(APIView):
             # ORDER DELIVERED + WALLET CREDIT
             elif new_status == "delivered":
 
-                # Existing total earnings update
-                User.objects.filter(
-                    id=captain_id
-                ).update(
-                    total_earnings=F("total_earnings") + order.delivery_fee
-                )
-
-                # Credit captain wallet.
-                # Wallet service prevents duplicate order credits.
+                # Credit the wallet once per delivered order. The order row is
+                # locked above, so this check and credit are serialized.
                 from .wallet_services import credit_delivery_earning
 
+                already_credited = CaptainWalletTransaction.objects.filter(
+                    order_id=order.id,
+                    transaction_type="earning",
+                ).exists()
                 credit_delivery_earning(order.id)
+
+                # Keep the legacy User.total_earnings field in sync without
+                # incrementing it again when a delivery request is retried.
+                if not already_credited:
+                    User.objects.filter(id=captain_id).update(
+                        total_earnings=F("total_earnings") + order.delivery_fee
+                    )
 
                 delivery_amount = str(order.delivery_fee)
 
@@ -854,13 +864,13 @@ class ChefEarningsView(APIView):
         )["total"] or Decimal("0.00")
 
         today_earnings = delivered_orders.filter(
-            created_at__date=now().date()
+            delivered_at__date=now().date()
         ).aggregate(
             total=Sum("total_amount")
         )["total"] or Decimal("0.00")
 
         week_earnings = delivered_orders.filter(
-            created_at__gte=now() - timedelta(days=7)
+            delivered_at__gte=now() - timedelta(days=7)
         ).aggregate(
             total=Sum("total_amount")
         )["total"] or Decimal("0.00")
@@ -897,13 +907,13 @@ class CaptainEarningsView(APIView):
         )["total"] or Decimal("0.00")
 
         captain_today = delivered_orders.filter(
-            created_at__date=now().date()
+            delivered_at__date=now().date()
         ).aggregate(
             total=Sum("delivery_fee")
         )["total"] or Decimal("0.00")
 
         captain_week = delivered_orders.filter(
-            created_at__gte=now() - timedelta(days=7)
+            delivered_at__gte=now() - timedelta(days=7)
         ).aggregate(
             total=Sum("delivery_fee")
         )["total"] or Decimal("0.00")
@@ -956,7 +966,7 @@ class CaptainDashboardView(APIView):
 
         earnings_today = orders.filter(
             status="delivered",
-            created_at__date=now().date()
+            delivered_at__date=now().date()
         ).aggregate(
             total=Sum("delivery_fee")
         )["total"] or Decimal("0.00")
@@ -1111,15 +1121,15 @@ class CaptainWalletSummaryView(APIView):
         month_start = today.replace(day=1)
 
         today_earnings = delivered_orders.filter(
-            created_at__date=today
+            delivered_at__date=today
         ).aggregate(total=Sum("delivery_fee"))["total"] or Decimal("0.00")
 
         week_earnings = delivered_orders.filter(
-            created_at__gte=now() - timedelta(days=7)
+            delivered_at__gte=now() - timedelta(days=7)
         ).aggregate(total=Sum("delivery_fee"))["total"] or Decimal("0.00")
 
         month_earnings = delivered_orders.filter(
-            created_at__date__gte=month_start
+            delivered_at__date__gte=month_start
         ).aggregate(total=Sum("delivery_fee"))["total"] or Decimal("0.00")
 
         return Response({
@@ -1202,19 +1212,23 @@ class CaptainBankAccountListCreateView(APIView):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        is_first_account = not CaptainBankAccount.objects.filter(
-            captain=request.user
-        ).exists()
-
-        account = CaptainBankAccount.objects.create(
-            captain=request.user,
-            account_holder_name=holder,
-            bank_name=bank,
-            account_number=account_number,
-            ifsc_code=ifsc,
-            is_primary=is_first_account,
-            is_verified=False,
-        )
+        with transaction.atomic():
+            # Lock the captain row so two simultaneous first-account requests
+            # cannot both attempt to become the primary account.
+            captain = User.objects.select_for_update().get(pk=request.user.pk)
+            has_primary = CaptainBankAccount.objects.filter(
+                captain=captain,
+                is_primary=True,
+            ).exists()
+            account = CaptainBankAccount.objects.create(
+                captain=captain,
+                account_holder_name=holder,
+                bank_name=bank,
+                account_number=account_number,
+                ifsc_code=ifsc,
+                is_primary=not has_primary,
+                is_verified=False,
+            )
 
         return Response({
             "detail": "Bank account added. Admin verification is required before withdrawal.",
@@ -1243,22 +1257,38 @@ class CaptainBankAccountDeleteView(APIView):
                 status=status.HTTP_403_FORBIDDEN
             )
 
-        account = get_object_or_404(
-            CaptainBankAccount,
-            id=account_id,
-            captain=request.user
-        )
-
-        if CaptainWithdrawal.objects.filter(
-            bank_account=account,
-            status__in=["pending", "approved", "processing"]
-        ).exists():
-            return Response(
-                {"detail": "This bank account is linked to an active withdrawal."},
-                status=status.HTTP_400_BAD_REQUEST
+        with transaction.atomic():
+            account = get_object_or_404(
+                CaptainBankAccount.objects.select_for_update(),
+                id=account_id,
+                captain=request.user,
             )
 
-        account.delete()
+            if CaptainWithdrawal.objects.filter(
+                bank_account=account,
+                status__in=["pending", "approved", "processing"],
+            ).exists():
+                return Response(
+                    {"detail": "This bank account is linked to an active withdrawal."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            was_primary = account.is_primary
+            captain_id = account.captain_id
+            account.delete()
+
+            if was_primary:
+                replacement = (
+                    CaptainBankAccount.objects
+                    .select_for_update()
+                    .filter(captain_id=captain_id)
+                    .order_by("-is_verified", "created_at")
+                    .first()
+                )
+                if replacement:
+                    replacement.is_primary = True
+                    replacement.save(update_fields=["is_primary"])
+
         return Response({"detail": "Bank account deleted successfully."})
 
 
@@ -1285,6 +1315,12 @@ class CaptainWithdrawalRequestView(APIView):
         except (InvalidOperation, TypeError, ValueError):
             return Response(
                 {"detail": "Enter a valid withdrawal amount."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if not amount.is_finite():
+            return Response(
+                {"detail": "Enter a finite withdrawal amount."},
                 status=status.HTTP_400_BAD_REQUEST
             )
 
@@ -1318,6 +1354,11 @@ class CaptainWithdrawalRequestView(APIView):
                 captain=request.user,
                 bank_account_id=bank_account.id,
                 amount=amount
+            )
+        except ValidationError as exc:
+            return Response(
+                {"detail": getattr(exc, "messages", [str(exc)])},
+                status=status.HTTP_400_BAD_REQUEST
             )
         except ValueError as exc:
             return Response(
@@ -1369,6 +1410,8 @@ class CaptainWithdrawalHistoryView(APIView):
                 "admin_note": item.admin_note,
                 "requested_at": item.requested_at,
                 "updated_at": item.updated_at,
+                "reviewed_at": item.reviewed_at,
+                "processed_at": item.processed_at,
                 "paid_at": item.paid_at,
             })
 
@@ -1448,10 +1491,10 @@ class CaptainEarningsChartView(APIView):
             Order.objects.filter(
                 assigned_captain=request.user,
                 status="delivered",
-                created_at__date__gte=start_date,
-                created_at__date__lte=today,
+                delivered_at__date__gte=start_date,
+                delivered_at__date__lte=today,
             )
-            .annotate(day=TruncDate("created_at"))
+            .annotate(day=TruncDate("delivered_at"))
             .values("day")
             .annotate(
                 earnings=Sum("delivery_fee"),

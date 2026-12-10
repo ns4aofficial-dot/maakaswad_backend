@@ -1,4 +1,3 @@
-
 from decimal import Decimal
 from datetime import datetime
 from io import BytesIO
@@ -47,12 +46,12 @@ class CaptainIncentivesView(APIView):
                 status=status.HTTP_403_FORBIDDEN
             )
 
-        now = timezone.now()
+        current_time = timezone.now()
 
         campaigns = CaptainIncentiveCampaign.objects.filter(
             is_active=True,
-            start_at__lte=now,
-            end_at__gte=now
+            start_at__lte=current_time,
+            end_at__gte=current_time
         ).order_by("end_at")
 
         result = []
@@ -61,27 +60,27 @@ class CaptainIncentivesView(APIView):
             completed_orders = Order.objects.filter(
                 assigned_captain=request.user,
                 status="delivered",
-                created_at__gte=campaign.start_at,
-                created_at__lte=campaign.end_at
+                delivered_at__isnull=False,
+                delivered_at__gte=campaign.start_at,
+                delivered_at__lte=campaign.end_at
             ).count()
 
             qualified = completed_orders >= campaign.target_orders
-
             reward = None
 
             if qualified:
+                # Idempotent: repeated GET requests must not create
+                # duplicate reward records for the same campaign.
                 with transaction.atomic():
-                    reward, created = (
-                        CaptainIncentiveReward.objects.get_or_create(
-                            captain=request.user,
-                            campaign=campaign,
-                            defaults={
-                                "completed_orders": completed_orders,
-                                "bonus_amount": campaign.bonus_amount,
-                                "status": "qualified",
-                                "qualified_at": now,
-                            }
-                        )
+                    reward, _ = CaptainIncentiveReward.objects.get_or_create(
+                        captain=request.user,
+                        campaign=campaign,
+                        defaults={
+                            "completed_orders": completed_orders,
+                            "bonus_amount": campaign.bonus_amount,
+                            "status": "qualified",
+                            "qualified_at": current_time,
+                        }
                     )
 
             result.append({
@@ -205,7 +204,12 @@ class CaptainPaymentDisputeView(APIView):
 
         if withdrawal_id and transaction_id:
             return Response(
-                {"detail": "Submit either withdrawal_id or wallet_transaction_id, not both."},
+                {
+                    "detail": (
+                        "Submit either withdrawal_id or "
+                        "wallet_transaction_id, not both."
+                    )
+                },
                 status=status.HTTP_400_BAD_REQUEST
             )
 
@@ -273,20 +277,29 @@ class CaptainMonthlyEarningsStatementView(APIView):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        start_date = timezone.make_aware(
-            datetime(year, month, 1)
-        )
+        # Use a half-open month range [start, next_month) to avoid
+        # excluding transactions with fractional seconds at month-end.
+        start_naive = datetime(year, month, 1)
+        if month == 12:
+            next_month_naive = datetime(year + 1, 1, 1)
+        else:
+            next_month_naive = datetime(year, month + 1, 1)
 
-        last_day = calendar.monthrange(year, month)[1]
-
-        end_date = timezone.make_aware(
-            datetime(year, month, last_day, 23, 59, 59)
-        )
+        if timezone.is_aware(timezone.now()):
+            start_date = timezone.make_aware(
+                start_naive, timezone.get_current_timezone()
+            )
+            end_exclusive = timezone.make_aware(
+                next_month_naive, timezone.get_current_timezone()
+            )
+        else:
+            start_date = start_naive
+            end_exclusive = next_month_naive
 
         transactions = CaptainWalletTransaction.objects.filter(
             captain=request.user,
             created_at__gte=start_date,
-            created_at__lte=end_date
+            created_at__lt=end_exclusive
         )
 
         totals = transactions.aggregate(
@@ -317,7 +330,7 @@ class CaptainMonthlyEarningsStatementView(APIView):
         )
 
         def money(value):
-            return value or Decimal("0.00")
+            return value if value is not None else Decimal("0.00")
 
         earnings = money(totals["earnings"])
         bonuses = money(totals["bonuses"])
@@ -407,13 +420,11 @@ class CaptainMonthlyEarningsStatementView(APIView):
                 y = height - 60
                 pdf.setFont("Helvetica", 9)
 
-            description = (
-                item.description or item.transaction_type
-            )
+            description = item.description or item.transaction_type
 
             pdf.drawString(
                 50, y,
-                f"{item.created_at.strftime('%d-%m-%Y')} | "
+                f"{timezone.localtime(item.created_at).strftime('%d-%m-%Y')} | "
                 f"{item.transaction_type}"
             )
 
@@ -432,7 +443,6 @@ class CaptainMonthlyEarningsStatementView(APIView):
             y -= 20
 
         pdf.save()
-
         buffer.seek(0)
 
         response = HttpResponse(

@@ -1,8 +1,10 @@
+﻿
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
-from decimal import Decimal
-from django.db import transaction
-from django.utils import timezone
 from django.core.exceptions import ValidationError
+from django.db import transaction
+from django.db.models import F
+from django.utils import timezone
 
 from .models import (
     Order,
@@ -14,14 +16,44 @@ from .models import (
 
 
 # ==========================================================
-# GET OR CREATE CAPTAIN WALLET
+# CONSTANTS
 # ==========================================================
 
-def get_or_create_wallet(captain):
-    if captain.role != "captain":
-        raise ValidationError("Only captains can have a wallet.")
+ZERO = Decimal("0.00")
+CENT = Decimal("0.01")
+MINIMUM_WITHDRAWAL = Decimal("100.00")
 
-    wallet, created = CaptainWallet.objects.get_or_create(
+
+# ==========================================================
+# HELPERS
+# ==========================================================
+
+def money(value):
+    """
+    Convert a value into a valid two-decimal monetary amount.
+    """
+    try:
+        amount = Decimal(str(value)).quantize(
+            CENT,
+            rounding=ROUND_HALF_UP
+        )
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValidationError("Enter a valid monetary amount.")
+
+    if not amount.is_finite():
+        raise ValidationError("Enter a valid monetary amount.")
+
+    return amount
+
+
+def get_or_create_wallet(captain):
+    """
+    Get captain wallet or create it if it does not exist.
+    """
+    if not captain or getattr(captain, "role", None) != "captain":
+        raise ValidationError("A valid captain account is required.")
+
+    wallet, _ = CaptainWallet.objects.get_or_create(
         captain=captain
     )
 
@@ -34,46 +66,61 @@ def get_or_create_wallet(captain):
 
 @transaction.atomic
 def credit_delivery_earning(order_id):
+    """
+    Credit delivery fee to captain wallet exactly once.
 
-    order = Order.objects.select_for_update().get(
-        id=order_id
-    )
+    Conditions:
+    - Order must be delivered.
+    - Order must have an assigned captain.
+    - Duplicate order credit is prevented by OneToOne relation.
+    """
+
+    try:
+        order = (
+            Order.objects
+            .select_for_update()
+            .select_related("assigned_captain")
+            .get(id=order_id)
+        )
+    except Order.DoesNotExist:
+        raise ValidationError("Order does not exist.")
 
     if order.status != "delivered":
-        raise ValidationError(
-            "Only delivered orders can generate earnings."
-        )
+        raise ValidationError("Only delivered orders can earn delivery fees.")
 
     if not order.assigned_captain:
-        raise ValidationError(
-            "This order has no assigned captain."
-        )
+        raise ValidationError("No captain is assigned to this order.")
 
-    # OneToOne order relationship prevents duplicate credits.
-    existing = CaptainWalletTransaction.objects.filter(
-        order=order
+    existing_transaction = CaptainWalletTransaction.objects.filter(
+        order=order,
+        transaction_type="earning"
     ).first()
 
-    if existing:
-        return existing
+    if existing_transaction:
+        return existing_transaction
+
+    amount = money(order.delivery_fee)
+
+    if amount <= ZERO:
+        raise ValidationError("Delivery fee must be greater than zero.")
 
     captain = order.assigned_captain
 
-    wallet, created = CaptainWallet.objects.get_or_create(
+    wallet, _ = CaptainWallet.objects.get_or_create(
         captain=captain
     )
 
-    amount = Decimal(order.delivery_fee)
-
-    if amount <= Decimal("0.00"):
-        raise ValidationError("Invalid delivery earning.")
-
     wallet = CaptainWallet.objects.select_for_update().get(
-        pk=wallet.pk
+        id=wallet.id
     )
 
-    wallet.lifetime_earnings += amount
-    wallet.available_balance += amount
+    wallet.lifetime_earnings = (
+        money(wallet.lifetime_earnings) + amount
+    )
+
+    wallet.available_balance = (
+        money(wallet.available_balance) + amount
+    )
 
     wallet.save(update_fields=[
         "lifetime_earnings",
@@ -81,7 +128,7 @@ def credit_delivery_earning(order_id):
         "updated_at",
     ])
 
-    earning = CaptainWalletTransaction.objects.create(
+    wallet_transaction = CaptainWalletTransaction.objects.create(
         captain=captain,
         transaction_type="earning",
         amount=amount,
@@ -89,7 +136,7 @@ def credit_delivery_earning(order_id):
         description=f"Delivery earning for Order #{order.id}",
     )
 
-    return earning
+    return wallet_transaction
 
 
 # ==========================================================
@@ -98,48 +145,62 @@ def credit_delivery_earning(order_id):
 
 @transaction.atomic
 def request_withdrawal(captain, bank_account_id, amount):
+    """
+    Create a withdrawal request.
 
-    if captain.role != "captain":
-        raise ValidationError("Only captains can withdraw.")
+    Available balance is reserved immediately:
+    available_balance decreases.
+    pending_balance increases.
+    """
+
+    if not captain or getattr(captain, "role", None) != "captain":
+        raise ValidationError("Only captains can request withdrawals.")
+
+    amount = money(amount)
+
+    if amount <= ZERO:
+        raise ValidationError("Withdrawal amount must be greater than zero.")
+
+    if amount < MINIMUM_WITHDRAWAL:
+        raise ValidationError("Minimum withdrawal amount is ₹100.")
 
     try:
-        amount = Decimal(str(amount))
-    except Exception:
-        raise ValidationError("Invalid withdrawal amount.")
-
-    if not amount.is_finite() or amount <= Decimal("0.00"):
-        raise ValidationError("Enter a valid withdrawal amount.")
-
-    amount = amount.quantize(Decimal("0.01"))
-
-    bank_account = CaptainBankAccount.objects.filter(
-        id=bank_account_id,
-        captain=captain,
-        is_verified=True,
-    ).first()
-
-    if not bank_account:
+        bank_account = (
+            CaptainBankAccount.objects
+            .select_for_update()
+            .get(
+                id=bank_account_id,
+                captain=captain
+            )
+        )
+    except CaptainBankAccount.DoesNotExist:
         raise ValidationError(
-            "A verified bank account is required."
+            "Select a valid bank account belonging to you."
         )
 
-    wallet = CaptainWallet.objects.select_for_update().filter(
+    if not bank_account.is_verified:
+        raise ValidationError(
+            "Your bank account must be verified before withdrawal."
+        )
+
+    wallet, _ = CaptainWallet.objects.get_or_create(
         captain=captain
-    ).first()
+    )
 
-    if not wallet:
-        raise ValidationError(
-            "Wallet is not initialized yet."
-        )
+    wallet = CaptainWallet.objects.select_for_update().get(
+        id=wallet.id
+    )
 
-    if amount > wallet.available_balance:
-        raise ValidationError(
-            "Insufficient available balance."
-        )
+    available = money(wallet.available_balance)
 
-    # Reserve the amount immediately.
-    wallet.available_balance -= amount
-    wallet.pending_balance += amount
+    if available < amount:
+        raise ValidationError("Insufficient wallet balance.")
+
+    wallet.available_balance = available - amount
+
+    wallet.pending_balance = (
+        money(wallet.pending_balance) + amount
+    )
 
     wallet.save(update_fields=[
         "available_balance",
@@ -166,15 +227,23 @@ def request_withdrawal(captain, bank_account_id, amount):
 
 
 # ==========================================================
-# ADMIN APPROVE WITHDRAWAL
+# APPROVE WITHDRAWAL
 # ==========================================================
 
 @transaction.atomic
-def approve_withdrawal(withdrawal_id):
+def approve_withdrawal(withdrawal_id, admin_user=None):
+    """
+    Admin approves a pending withdrawal.
+    """
 
-    withdrawal = CaptainWithdrawal.objects.select_for_update().get(
-        id=withdrawal_id
-    )
+    try:
+        withdrawal = (
+            CaptainWithdrawal.objects
+            .select_for_update()
+            .get(id=withdrawal_id)
+        )
+    except CaptainWithdrawal.DoesNotExist:
+        raise ValidationError("Withdrawal request does not exist.")
 
     if withdrawal.status != "pending":
         raise ValidationError(
@@ -182,9 +251,13 @@ def approve_withdrawal(withdrawal_id):
         )
 
     withdrawal.status = "approved"
+    withdrawal.reviewed_by = admin_user
+    withdrawal.reviewed_at = timezone.now()
 
     withdrawal.save(update_fields=[
         "status",
+        "reviewed_by",
+        "reviewed_at",
         "updated_at",
     ])
 
@@ -192,15 +265,23 @@ def approve_withdrawal(withdrawal_id):
 
 
 # ==========================================================
-# ADMIN MARK WITHDRAWAL AS PROCESSING
+# PROCESS WITHDRAWAL
 # ==========================================================
 
 @transaction.atomic
-def process_withdrawal(withdrawal_id):
+def process_withdrawal(withdrawal_id, admin_user=None):
+    """
+    Move an approved withdrawal into processing.
+    """
 
-    withdrawal = CaptainWithdrawal.objects.select_for_update().get(
-        id=withdrawal_id
-    )
+    try:
+        withdrawal = (
+            CaptainWithdrawal.objects
+            .select_for_update()
+            .get(id=withdrawal_id)
+        )
+    except CaptainWithdrawal.DoesNotExist:
+        raise ValidationError("Withdrawal request does not exist.")
 
     if withdrawal.status != "approved":
         raise ValidationError(
@@ -208,9 +289,13 @@ def process_withdrawal(withdrawal_id):
         )
 
     withdrawal.status = "processing"
+    withdrawal.reviewed_by = admin_user or withdrawal.reviewed_by
+    withdrawal.processed_at = timezone.now()
 
     withdrawal.save(update_fields=[
         "status",
+        "reviewed_by",
+        "processed_at",
         "updated_at",
     ])
 
@@ -218,38 +303,62 @@ def process_withdrawal(withdrawal_id):
 
 
 # ==========================================================
-# ADMIN MARK WITHDRAWAL AS PAID
+# MARK WITHDRAWAL AS PAID
 # ==========================================================
 
 @transaction.atomic
-def mark_withdrawal_paid(withdrawal_id, transaction_reference):
+def mark_withdrawal_paid(
+    withdrawal_id,
+    transaction_reference,
+    admin_user=None
+):
+    """
+    Mark an approved or processing withdrawal as paid.
 
-    withdrawal = CaptainWithdrawal.objects.select_for_update().get(
-        id=withdrawal_id
-    )
+    The withdrawal amount was already deducted from available
+    balance when the request was created.
+
+    Therefore, this function only reduces pending balance.
+    It does not create another withdrawal debit.
+    """
+
+    try:
+        withdrawal = (
+            CaptainWithdrawal.objects
+            .select_for_update()
+            .get(id=withdrawal_id)
+        )
+    except CaptainWithdrawal.DoesNotExist:
+        raise ValidationError("Withdrawal request does not exist.")
 
     if withdrawal.status not in ["approved", "processing"]:
         raise ValidationError(
-            "Only approved or processing withdrawals can be paid."
+            "Only approved or processing withdrawals can be marked paid."
         )
 
-    if not transaction_reference or not transaction_reference.strip():
+    reference = str(transaction_reference or "").strip()
+
+    if not reference:
         raise ValidationError(
-            "Bank transaction reference is required."
+            "Transaction reference is required to mark payment as paid."
         )
 
-    wallet = CaptainWallet.objects.select_for_update().get(
+    wallet = CaptainWallet.objects.select_for_update().filter(
         captain=withdrawal.captain
-    )
+    ).first()
 
-    amount = withdrawal.amount
+    if not wallet:
+        raise ValidationError("Captain wallet does not exist.")
 
-    if wallet.pending_balance < amount:
+    amount = money(withdrawal.amount)
+    pending = money(wallet.pending_balance)
+
+    if pending < amount:
         raise ValidationError(
-            "Wallet pending balance is inconsistent."
+            "Pending wallet balance is insufficient for this payment."
         )
 
-    wallet.pending_balance -= amount
+    wallet.pending_balance = pending - amount
 
     wallet.save(update_fields=[
         "pending_balance",
@@ -257,13 +366,19 @@ def mark_withdrawal_paid(withdrawal_id, transaction_reference):
     ])
 
     withdrawal.status = "paid"
-    withdrawal.transaction_reference = transaction_reference.strip()
+    withdrawal.transaction_reference = reference
+    withdrawal.reviewed_by = admin_user or withdrawal.reviewed_by
     withdrawal.paid_at = timezone.now()
+
+    if not withdrawal.processed_at:
+        withdrawal.processed_at = timezone.now()
 
     withdrawal.save(update_fields=[
         "status",
         "transaction_reference",
+        "reviewed_by",
         "paid_at",
+        "processed_at",
         "updated_at",
     ])
 
@@ -271,35 +386,57 @@ def mark_withdrawal_paid(withdrawal_id, transaction_reference):
 
 
 # ==========================================================
-# ADMIN REJECT WITHDRAWAL
+# REJECT WITHDRAWAL
 # ==========================================================
 
 @transaction.atomic
-def reject_withdrawal(withdrawal_id, reason=""):
+def reject_withdrawal(
+    withdrawal_id,
+    admin_user=None,
+    admin_note=""
+):
+    """
+    Reject a pending withdrawal and refund reserved balance.
 
-    withdrawal = CaptainWithdrawal.objects.select_for_update().get(
-        id=withdrawal_id
-    )
+    Available balance increases.
+    Pending balance decreases.
+    A refund ledger transaction is created.
+    """
+
+    try:
+        withdrawal = (
+            CaptainWithdrawal.objects
+            .select_for_update()
+            .get(id=withdrawal_id)
+        )
+    except CaptainWithdrawal.DoesNotExist:
+        raise ValidationError("Withdrawal request does not exist.")
 
     if withdrawal.status != "pending":
         raise ValidationError(
             "Only pending withdrawals can be rejected."
         )
 
-    wallet = CaptainWallet.objects.select_for_update().get(
+    wallet = CaptainWallet.objects.select_for_update().filter(
         captain=withdrawal.captain
-    )
+    ).first()
 
-    amount = withdrawal.amount
+    if not wallet:
+        raise ValidationError("Captain wallet does not exist.")
 
-    if wallet.pending_balance < amount:
+    amount = money(withdrawal.amount)
+    pending = money(wallet.pending_balance)
+
+    if pending < amount:
         raise ValidationError(
-            "Wallet pending balance is inconsistent."
+            "Pending wallet balance is insufficient for refund."
         )
 
-    # Return reserved amount to available balance.
-    wallet.pending_balance -= amount
-    wallet.available_balance += amount
+    wallet.pending_balance = pending - amount
+
+    wallet.available_balance = (
+        money(wallet.available_balance) + amount
+    )
 
     wallet.save(update_fields=[
         "pending_balance",
@@ -308,10 +445,14 @@ def reject_withdrawal(withdrawal_id, reason=""):
     ])
 
     withdrawal.status = "rejected"
-    withdrawal.admin_note = reason
+    withdrawal.reviewed_by = admin_user
+    withdrawal.reviewed_at = timezone.now()
+    withdrawal.admin_note = admin_note or ""
 
     withdrawal.save(update_fields=[
         "status",
+        "reviewed_by",
+        "reviewed_at",
         "admin_note",
         "updated_at",
     ])
