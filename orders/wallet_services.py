@@ -78,7 +78,7 @@ def credit_delivery_earning(order_id):
     try:
         order = (
             Order.objects
-            .select_for_update()
+            .select_for_update(of=("self",))
             .select_related("assigned_captain")
             .get(id=order_id)
         )
