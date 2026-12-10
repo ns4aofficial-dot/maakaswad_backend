@@ -8,6 +8,7 @@ from django.core.exceptions import ValidationError
 from django.db.models import Q, Sum, F
 from django.utils.timezone import now
 from django.shortcuts import get_object_or_404
+from django.http import Http404
 
 from rest_framework import generics, permissions, status
 from rest_framework.response import Response
@@ -609,114 +610,139 @@ class CaptainUpdateStatusView(APIView):
             "out_for_delivery": ["delivered"],
         }
 
-        with transaction.atomic():
-            order = get_object_or_404(
-                Order.objects.select_for_update(),
-                id=order_id,
-                assigned_captain=request.user
+        try:
+            with transaction.atomic():
+                order = get_object_or_404(
+                    Order.objects.select_for_update(),
+                    id=order_id,
+                    assigned_captain=request.user
+                )
+
+                old_status = order.status
+
+                if new_status not in allowed_transitions.get(old_status, []):
+                    return Response(
+                        {
+                            "detail": "Invalid order status transition.",
+                            "current_status": old_status,
+                            "requested_status": new_status
+                        },
+                        status=status.HTTP_400_BAD_REQUEST
+                    )
+
+                order.status = new_status
+                update_fields = ["status"]
+
+                if new_status == "delivered":
+                    order.delivered_at = now()
+                    update_fields.append("delivered_at")
+
+                order.save(update_fields=update_fields)
+
+                captain_id = request.user.id
+                updated_order_id = order.id
+
+                # Notifications run after commit. robust=True prevents a
+                # notification failure from changing a successful API result.
+                if new_status == "picked_up":
+                    transaction.on_commit(
+                        lambda cid=captain_id, oid=updated_order_id:
+                        send_captain_notification(
+                            captain=User.objects.get(id=cid),
+                            order=Order.objects.get(id=oid),
+                            title="Order Picked Up",
+                            body=f"You picked up Order #{oid}.",
+                            notification_type="order_picked_up",
+                        ),
+                        robust=True
+                    )
+
+                elif new_status == "out_for_delivery":
+                    transaction.on_commit(
+                        lambda cid=captain_id, oid=updated_order_id:
+                        send_captain_notification(
+                            captain=User.objects.get(id=cid),
+                            order=Order.objects.get(id=oid),
+                            title="Out for Delivery",
+                            body=f"Order #{oid} is now out for delivery.",
+                            notification_type="out_for_delivery",
+                        ),
+                        robust=True
+                    )
+
+                elif new_status == "delivered":
+                    from .wallet_services import credit_delivery_earning
+
+                    already_credited = CaptainWalletTransaction.objects.filter(
+                        order_id=order.id,
+                        transaction_type="earning",
+                    ).exists()
+
+                    # Keep delivery status and wallet credit in one atomic
+                    # transaction so a failed credit rolls both back.
+                    credit_delivery_earning(order.id)
+
+                    if not already_credited:
+                        User.objects.filter(id=captain_id).update(
+                            total_earnings=(
+                                F("total_earnings") + order.delivery_fee
+                            )
+                        )
+
+                    delivery_amount = str(order.delivery_fee)
+
+                    transaction.on_commit(
+                        lambda cid=captain_id, oid=updated_order_id:
+                        send_captain_notification(
+                            captain=User.objects.get(id=cid),
+                            order=Order.objects.get(id=oid),
+                            title="Order Delivered",
+                            body=f"Order #{oid} delivered successfully.",
+                            notification_type="order_delivered",
+                        ),
+                        robust=True
+                    )
+
+                    transaction.on_commit(
+                        lambda cid=captain_id,
+                        oid=updated_order_id,
+                        amount=delivery_amount:
+                        send_captain_notification(
+                            captain=User.objects.get(id=cid),
+                            order=Order.objects.get(id=oid),
+                            title="Earnings Credited",
+                            body=f"₹{amount} added to your delivery earnings.",
+                            notification_type="earnings_credited",
+                            extra_data={"amount": amount},
+                        ),
+                        robust=True
+                    )
+
+            return Response({
+                "detail": "Order status updated by captain.",
+                "order_id": order.id,
+                "status": order.status
+            }, status=status.HTTP_200_OK)
+
+        except Http404:
+            raise
+
+        except Exception as exc:
+            logger.exception(
+                "Captain order status update failed. "
+                "Order ID: %s | Captain ID: %s",
+                order_id,
+                request.user.id
             )
 
-            old_status = order.status
-
-            if new_status not in allowed_transitions.get(old_status, []):
-                return Response(
-                    {
-                        "detail": "Invalid order status transition.",
-                        "current_status": old_status,
-                        "requested_status": new_status
-                    },
-                    status=status.HTTP_400_BAD_REQUEST
-                )
-
-            order.status = new_status
-            update_fields = ["status"]
-            if new_status == "delivered":
-                # Record the actual delivery completion time exactly once.
-                order.delivered_at = now()
-                update_fields.append("delivered_at")
-            order.save(update_fields=update_fields)
-
-            captain_id = request.user.id
-            updated_order_id = order.id
-
-            # ORDER PICKED UP
-            if new_status == "picked_up":
-                transaction.on_commit(
-                    lambda cid=captain_id, oid=updated_order_id:
-                    send_captain_notification(
-                        captain=User.objects.get(id=cid),
-                        order=Order.objects.get(id=oid),
-                        title="Order Picked Up",
-                        body=f"You picked up Order #{oid}.",
-                        notification_type="order_picked_up",
-                    )
-                )
-
-            # OUT FOR DELIVERY
-            elif new_status == "out_for_delivery":
-                transaction.on_commit(
-                    lambda cid=captain_id, oid=updated_order_id:
-                    send_captain_notification(
-                        captain=User.objects.get(id=cid),
-                        order=Order.objects.get(id=oid),
-                        title="Out for Delivery",
-                        body=f"Order #{oid} is now out for delivery.",
-                        notification_type="out_for_delivery",
-                    )
-                )
-
-            # ORDER DELIVERED + WALLET CREDIT
-            elif new_status == "delivered":
-
-                # Credit the wallet once per delivered order. The order row is
-                # locked above, so this check and credit are serialized.
-                from .wallet_services import credit_delivery_earning
-
-                already_credited = CaptainWalletTransaction.objects.filter(
-                    order_id=order.id,
-                    transaction_type="earning",
-                ).exists()
-                credit_delivery_earning(order.id)
-
-                # Keep the legacy User.total_earnings field in sync without
-                # incrementing it again when a delivery request is retried.
-                if not already_credited:
-                    User.objects.filter(id=captain_id).update(
-                        total_earnings=F("total_earnings") + order.delivery_fee
-                    )
-
-                delivery_amount = str(order.delivery_fee)
-
-                # Order delivered notification
-                transaction.on_commit(
-                    lambda cid=captain_id, oid=updated_order_id:
-                    send_captain_notification(
-                        captain=User.objects.get(id=cid),
-                        order=Order.objects.get(id=oid),
-                        title="Order Delivered",
-                        body=f"Order #{oid} delivered successfully.",
-                        notification_type="order_delivered",
-                    )
-                )
-
-                # Earnings credited notification
-                transaction.on_commit(
-                    lambda cid=captain_id, oid=updated_order_id, amount=delivery_amount:
-                    send_captain_notification(
-                        captain=User.objects.get(id=cid),
-                        order=Order.objects.get(id=oid),
-                        title="Earnings Credited",
-                        body=f"₹{amount} added to your delivery earnings.",
-                        notification_type="earnings_credited",
-                        extra_data={"amount": amount},
-                    )
-                )
-
-        return Response({
-            "detail": "Order status updated by captain.",
-            "order_id": order.id,
-            "status": order.status
-        })
+            return Response(
+                {
+                    "detail": "Unable to update order status.",
+                    "error_type": type(exc).__name__,
+                    "error_code": "CAPTAIN_STATUS_UPDATE_FAILED"
+                },
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
 
 
 # ==========================================================
