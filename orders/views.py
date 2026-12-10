@@ -739,6 +739,7 @@ class CaptainUpdateStatusView(APIView):
                 {
                     "detail": "Unable to update order status.",
                     "error_type": type(exc).__name__,
+                    "error_message": str(exc)[:500],  # TEMPORARY diagnostic detail
                     "error_code": "CAPTAIN_STATUS_UPDATE_FAILED"
                 },
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
